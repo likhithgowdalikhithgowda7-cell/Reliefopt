@@ -41,9 +41,10 @@ def list_transport_costs(
     db: Session,
     warehouse_id: Optional[int] = None,
     village_id: Optional[int] = None,
+    scenario_id: str = "original",
 ) -> List[TransportationCostResponse]:
-    """List transportation costs with optional warehouse and village filters."""
-    query = db.query(TransportationCost)
+    """List transportation costs for a scenario with optional warehouse and village filters."""
+    query = db.query(TransportationCost).filter(TransportationCost.scenario_id == scenario_id)
     if warehouse_id:
         query = query.filter(TransportationCost.warehouse_id == warehouse_id)
     if village_id:
@@ -65,7 +66,7 @@ def get_transport_cost(db: Session, cost_id: int) -> TransportationCost:
 
 
 def create_or_update_transport_cost(
-    db: Session, cost_in: TransportationCostCreate
+    db: Session, cost_in: TransportationCostCreate, scenario_id: Optional[str] = None
 ) -> TransportationCostResponse:
     """Create or update (upsert) transportation cost for a warehouse-village pair."""
     # Verify warehouse exists and is active
@@ -83,6 +84,14 @@ def create_or_update_transport_cost(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Affected village #{cost_in.village_id} does not exist",
         )
+
+    if warehouse.scenario_id != village.scenario_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot create route between warehouse and village from different scenarios.",
+        )
+
+    effective_scenario_id = scenario_id or warehouse.scenario_id
 
     existing = (
         db.query(TransportationCost)
@@ -102,6 +111,7 @@ def create_or_update_transport_cost(
         return _to_response(existing)
     else:
         new_cost = TransportationCost(
+            scenario_id=effective_scenario_id,
             warehouse_id=cost_in.warehouse_id,
             village_id=cost_in.village_id,
             cost_per_unit=cost_in.cost_per_unit,
@@ -135,22 +145,26 @@ def delete_transport_cost(db: Session, cost_id: int) -> None:
     db.commit()
 
 
-def get_cost_matrix(db: Session) -> CostMatrixResponse:
-    """Generate the full cost matrix between all active warehouses and villages."""
+def get_cost_matrix(db: Session, scenario_id: str = "original") -> CostMatrixResponse:
+    """Generate the full cost matrix between all active warehouses and villages in a scenario."""
     warehouses = (
         db.query(Warehouse)
-        .filter(Warehouse.is_active == True)
+        .filter(Warehouse.scenario_id == scenario_id, Warehouse.is_active == True)
         .order_by(Warehouse.name.asc())
         .all()
     )
     villages = (
         db.query(AffectedVillage)
-        .filter(AffectedVillage.is_active == True)
+        .filter(AffectedVillage.scenario_id == scenario_id, AffectedVillage.is_active == True)
         .order_by(AffectedVillage.name.asc())
         .all()
     )
 
-    cost_records = db.query(TransportationCost).all()
+    cost_records = (
+        db.query(TransportationCost)
+        .filter(TransportationCost.scenario_id == scenario_id)
+        .all()
+    )
     cost_lookup = {
         (c.warehouse_id, c.village_id): c for c in cost_records
     }
@@ -204,7 +218,7 @@ def get_cost_matrix(db: Session) -> CostMatrixResponse:
 
 
 def batch_upsert_costs(
-    db: Session, costs: List[BatchCostItem]
+    db: Session, costs: List[BatchCostItem], scenario_id: Optional[str] = None
 ) -> List[TransportationCostResponse]:
     """Batch insert or update transportation costs."""
     results = []
@@ -217,6 +231,7 @@ def batch_upsert_costs(
                 cost_per_unit=item.cost_per_unit,
                 distance_km=item.distance_km,
             ),
+            scenario_id=scenario_id,
         )
         results.append(resp)
     return results
@@ -238,17 +253,29 @@ def _haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> f
     return round(R * c, 2)
 
 
-def seed_sample_demonstration_costs(db: Session) -> Tuple[int, List[TransportationCostResponse]]:
-    """Seed estimated demonstration costs for all missing warehouse-village pairs.
+def seed_sample_demonstration_costs(
+    db: Session, scenario_id: str = "original"
+) -> Tuple[int, List[TransportationCostResponse]]:
+    """Seed estimated demonstration costs for all missing warehouse-village pairs within a scenario.
     
     Formula: Base ₹15.00 + ₹1.50 per km (based on Haversine distance from coordinates).
     Clearly labeled in logs as sample demonstration data for testing.
     """
-    warehouses = db.query(Warehouse).filter(Warehouse.is_active == True).all()
-    villages = db.query(AffectedVillage).filter(AffectedVillage.is_active == True).all()
+    warehouses = (
+        db.query(Warehouse)
+        .filter(Warehouse.scenario_id == scenario_id, Warehouse.is_active == True)
+        .all()
+    )
+    villages = (
+        db.query(AffectedVillage)
+        .filter(AffectedVillage.scenario_id == scenario_id, AffectedVillage.is_active == True)
+        .all()
+    )
 
     existing_pairs = set(
-        db.query(TransportationCost.warehouse_id, TransportationCost.village_id).all()
+        db.query(TransportationCost.warehouse_id, TransportationCost.village_id)
+        .filter(TransportationCost.scenario_id == scenario_id)
+        .all()
     )
 
     created_costs = []
@@ -259,6 +286,7 @@ def seed_sample_demonstration_costs(db: Session) -> Tuple[int, List[Transportati
                 # Sample rate: ₹15 base handling + ₹1.50 per km, rounded to 2 decimals, min ₹5.00
                 unit_cost = round(max(5.0, 15.0 + (dist * 1.5)), 2)
                 new_cost = TransportationCost(
+                    scenario_id=scenario_id,
                     warehouse_id=wh.id,
                     village_id=vil.id,
                     cost_per_unit=unit_cost,

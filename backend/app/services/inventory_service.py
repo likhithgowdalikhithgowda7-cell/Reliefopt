@@ -9,14 +9,15 @@ from app.models.supply import ReliefSupply
 from app.schemas.inventory import InventoryCreate, InventoryUpdate, OverallStockSummary
 
 
-def get_all_inventory(db: Session) -> List[WarehouseInventory]:
-    """Retrieve all inventory records with joined warehouse and supply details."""
+def get_all_inventory(db: Session, scenario_id: str = "original") -> List[WarehouseInventory]:
+    """Retrieve all inventory records for a scenario with joined warehouse and supply details."""
     return (
         db.query(WarehouseInventory)
         .options(
             joinedload(WarehouseInventory.warehouse),
             joinedload(WarehouseInventory.supply),
         )
+        .filter(WarehouseInventory.scenario_id == scenario_id)
         .order_by(WarehouseInventory.id.asc())
         .all()
     )
@@ -71,7 +72,9 @@ def get_inventory_for_supply(db: Session, supply_id: int) -> List[WarehouseInven
     )
 
 
-def create_or_increment_inventory(db: Session, data: InventoryCreate) -> WarehouseInventory:
+def create_or_increment_inventory(
+    db: Session, data: InventoryCreate, scenario_id: str = "original"
+) -> WarehouseInventory:
     """Add new inventory or increment existing record if present."""
     if data.available_quantity < 0:
         raise ValueError("Available inventory quantity cannot be negative")
@@ -84,6 +87,7 @@ def create_or_increment_inventory(db: Session, data: InventoryCreate) -> Warehou
         return existing
 
     record = WarehouseInventory(
+        scenario_id=scenario_id,
         warehouse_id=data.warehouse_id,
         supply_id=data.supply_id,
         available_quantity=data.available_quantity,
@@ -113,8 +117,8 @@ def delete_inventory(db: Session, inventory: WarehouseInventory) -> None:
     db.commit()
 
 
-def get_overall_stock_summary(db: Session) -> List[OverallStockSummary]:
-    """Aggregate total stock per supply type across all active warehouses."""
+def get_overall_stock_summary(db: Session, scenario_id: str = "original") -> List[OverallStockSummary]:
+    """Aggregate total stock per supply type across all active warehouses in a scenario."""
     results = (
         db.query(
             ReliefSupply.id.label("supply_id"),
@@ -124,7 +128,12 @@ def get_overall_stock_summary(db: Session) -> List[OverallStockSummary]:
             func.coalesce(func.sum(WarehouseInventory.available_quantity), 0.0).label("total_available"),
             func.count(WarehouseInventory.id).label("warehouse_count"),
         )
-        .outerjoin(WarehouseInventory, ReliefSupply.id == WarehouseInventory.supply_id)
+        .outerjoin(
+            WarehouseInventory,
+            (ReliefSupply.id == WarehouseInventory.supply_id)
+            & (WarehouseInventory.scenario_id == scenario_id),
+        )
+        .filter(ReliefSupply.scenario_id == scenario_id)
         .group_by(ReliefSupply.id, ReliefSupply.name, ReliefSupply.category, ReliefSupply.unit)
         .order_by(ReliefSupply.category.asc(), ReliefSupply.name.asc())
         .all()

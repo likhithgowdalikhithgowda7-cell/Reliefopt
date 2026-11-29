@@ -1,6 +1,6 @@
 """Relief supply type SQLAlchemy ORM model."""
 
-from sqlalchemy import Column, Integer, String, Text, DateTime, func
+from sqlalchemy import Column, Integer, String, Text, DateTime, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 from app.database.session import Base
 
@@ -11,7 +11,8 @@ class ReliefSupply(Base):
     __tablename__ = "relief_supplies"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    name = Column(String(100), nullable=False, unique=True, index=True)
+    scenario_id = Column(String(64), nullable=False, default="original", server_default="original", index=True)
+    name = Column(String(100), nullable=False, index=True)
     category = Column(String(50), nullable=False, index=True)
     unit = Column(String(30), nullable=False)
     description = Column(Text, nullable=True)
@@ -38,6 +39,10 @@ class ReliefSupply(Base):
         "VillageDemand",
         back_populates="supply",
         passive_deletes="all",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("scenario_id", "name", name="uq_supply_scenario_name"),
     )
 
     def __repr__(self) -> str:

@@ -4,6 +4,7 @@ from sqlalchemy import (
     Column,
     Integer,
     Float,
+    String,
     ForeignKey,
     DateTime,
     UniqueConstraint,
@@ -20,6 +21,7 @@ class TransportationCost(Base):
     __tablename__ = "transportation_costs"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    scenario_id = Column(String(64), nullable=False, default="original", server_default="original", index=True)
     warehouse_id = Column(
         Integer,
         ForeignKey("warehouses.id", ondelete="CASCADE"),

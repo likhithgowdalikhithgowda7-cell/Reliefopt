@@ -35,21 +35,34 @@ from app.services.solver_service import ReliefOptimizationSolver
 from app.services.analytics_service import _is_valid_coordinate
 
 
-def get_optimization_overview(db: Session) -> OptimizationOverviewResponse:
-    """Audit system readiness before solver execution, excluding locations with invalid coordinates."""
-    all_active_wh = db.query(Warehouse).filter(Warehouse.is_active == True).all()
+def get_optimization_overview(db: Session, scenario_id: str = "original") -> OptimizationOverviewResponse:
+    """Audit system readiness before solver execution for a scenario, excluding locations with invalid coordinates."""
+    all_active_wh = (
+        db.query(Warehouse)
+        .filter(Warehouse.scenario_id == scenario_id, Warehouse.is_active == True)
+        .all()
+    )
     valid_whs = [w for w in all_active_wh if _is_valid_coordinate(w.latitude, w.longitude)]
     valid_wh_ids = {w.id for w in valid_whs}
     invalid_whs = [w for w in all_active_wh if not _is_valid_coordinate(w.latitude, w.longitude)]
 
-    all_active_vil = db.query(AffectedVillage).filter(AffectedVillage.is_active == True).all()
+    all_active_vil = (
+        db.query(AffectedVillage)
+        .filter(AffectedVillage.scenario_id == scenario_id, AffectedVillage.is_active == True)
+        .all()
+    )
     valid_vils = [v for v in all_active_vil if _is_valid_coordinate(v.latitude, v.longitude)]
     valid_vil_ids = {v.id for v in valid_vils}
     invalid_vils = [v for v in all_active_vil if not _is_valid_coordinate(v.latitude, v.longitude)]
 
     active_wh_count = len(valid_whs)
     active_vil_count = len(valid_vils)
-    supply_count = db.query(func.count(ReliefSupply.id)).scalar() or 0
+    supply_count = (
+        db.query(func.count(ReliefSupply.id))
+        .filter(ReliefSupply.scenario_id == scenario_id)
+        .scalar()
+        or 0
+    )
 
     total_inv = (
         db.query(func.coalesce(func.sum(WarehouseInventory.available_quantity), 0.0))
@@ -135,16 +148,20 @@ def get_optimization_overview(db: Session) -> OptimizationOverviewResponse:
     )
 
 
-def _load_solver_inputs(db: Session):
-    """Load and format active entities, inventories, demands, and costs from DB, excluding invalid locations."""
+def _load_solver_inputs(db: Session, scenario_id: str = "original"):
+    """Load and format active entities, inventories, demands, and costs for a scenario, excluding invalid locations."""
     valid_warehouses = [
         {"id": w.id, "name": w.name, "latitude": w.latitude, "longitude": w.longitude}
-        for w in db.query(Warehouse).filter(Warehouse.is_active == True).all()
+        for w in db.query(Warehouse)
+        .filter(Warehouse.scenario_id == scenario_id, Warehouse.is_active == True)
+        .all()
         if _is_valid_coordinate(w.latitude, w.longitude)
     ]
     valid_villages = [
         {"id": v.id, "name": v.name, "district": v.district, "population": v.population}
-        for v in db.query(AffectedVillage).filter(AffectedVillage.is_active == True).all()
+        for v in db.query(AffectedVillage)
+        .filter(AffectedVillage.scenario_id == scenario_id, AffectedVillage.is_active == True)
+        .all()
         if _is_valid_coordinate(v.latitude, v.longitude)
     ]
     valid_wh_ids = {w["id"] for w in valid_warehouses}
@@ -152,17 +169,25 @@ def _load_solver_inputs(db: Session):
 
     supplies = [
         {"id": s.id, "name": s.name, "category": s.category, "unit": s.unit}
-        for s in db.query(ReliefSupply).all()
+        for s in db.query(ReliefSupply).filter(ReliefSupply.scenario_id == scenario_id).all()
     ]
 
-    inv_records = db.query(WarehouseInventory).all()
+    inv_records = (
+        db.query(WarehouseInventory)
+        .filter(WarehouseInventory.scenario_id == scenario_id)
+        .all()
+    )
     inventories = {
         (inv.warehouse_id, inv.supply_id): float(inv.available_quantity)
         for inv in inv_records
         if inv.warehouse_id in valid_wh_ids
     }
 
-    dem_records = db.query(VillageDemand).all()
+    dem_records = (
+        db.query(VillageDemand)
+        .filter(VillageDemand.scenario_id == scenario_id)
+        .all()
+    )
     demands = [
         {
             "village_id": d.village_id,
@@ -174,7 +199,11 @@ def _load_solver_inputs(db: Session):
         if d.village_id in valid_vil_ids
     ]
 
-    cost_records = db.query(TransportationCost).all()
+    cost_records = (
+        db.query(TransportationCost)
+        .filter(TransportationCost.scenario_id == scenario_id)
+        .all()
+    )
     costs = {
         (c.warehouse_id, c.village_id): float(c.cost_per_unit)
         for c in cost_records
@@ -188,12 +217,15 @@ def solve_and_persist(
     db: Session,
     scenario_name: Optional[str] = None,
     is_scenario: bool = False,
+    scenario_id: str = "original",
 ) -> OptimizationSolveResponse:
-    """Run Google OR-Tools solver on current PostgreSQL state and persist the run.
+    """Run Google OR-Tools solver on current PostgreSQL state for a scenario and persist the run.
     
     IMPORTANT: Generates recommendations only. Does NOT modify warehouse_inventories.
     """
-    warehouses, villages, supplies, inventories, demands, costs = _load_solver_inputs(db)
+    warehouses, villages, supplies, inventories, demands, costs = _load_solver_inputs(
+        db, scenario_id=scenario_id
+    )
 
     solver = ReliefOptimizationSolver(
         warehouses=warehouses,
@@ -223,6 +255,7 @@ def solve_and_persist(
 
     # Persist run and allocations in PostgreSQL
     run_model = OptimizationRun(
+        scenario_id=scenario_id,
         run_id=result.run_id,
         status=result.status,
         total_requested=result.total_requested,
@@ -292,10 +325,12 @@ def solve_and_persist(
 
 
 def simulate_scenario(
-    db: Session, request: ScenarioSimulateRequest
+    db: Session, request: ScenarioSimulateRequest, scenario_id: str = "original"
 ) -> OptimizationSolveResponse:
     """Run a What-If scenario with temporary overrides without mutating database records."""
-    warehouses, villages, supplies, inventories, demands, costs = _load_solver_inputs(db)
+    warehouses, villages, supplies, inventories, demands, costs = _load_solver_inputs(
+        db, scenario_id=scenario_id
+    )
 
     # Apply inventory overrides
     if request.inventory_overrides:
@@ -352,6 +387,7 @@ def simulate_scenario(
 
     # Persist scenario run as historical snapshot
     run_model = OptimizationRun(
+        scenario_id=scenario_id,
         run_id=result.run_id,
         status=result.status,
         total_requested=result.total_requested,
@@ -421,10 +457,13 @@ def simulate_scenario(
 
 
 def list_optimization_runs(
-    db: Session, limit: int = 50, is_scenario: Optional[bool] = None
+    db: Session,
+    limit: int = 50,
+    is_scenario: Optional[bool] = None,
+    scenario_id: str = "original",
 ) -> List[OptimizationRunSummary]:
-    """List historical optimization runs and scenarios."""
-    query = db.query(OptimizationRun)
+    """List historical optimization runs and scenarios for the active scenario."""
+    query = db.query(OptimizationRun).filter(OptimizationRun.scenario_id == scenario_id)
     if is_scenario is not None:
         query = query.filter(OptimizationRun.is_scenario == is_scenario)
 

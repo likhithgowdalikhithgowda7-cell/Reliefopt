@@ -4,6 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.database.session import get_db
+from app.core.dependencies import get_scenario_id
 from app.schemas.supply import ReliefSupplyCreate, ReliefSupplyUpdate, ReliefSupplyResponse
 import app.services.supply_service as supply_service
 
@@ -18,16 +19,17 @@ router = APIRouter(prefix="/supplies", tags=["Relief Supplies"])
 )
 def create_supply(
     data: ReliefSupplyCreate,
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
     """Create a new standardized relief supply type."""
-    existing = supply_service.get_supply_by_name(db, data.name)
+    existing = supply_service.get_supply_by_name(db, data.name, scenario_id=scenario_id)
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Relief supply '{data.name.strip()}' already exists.",
         )
-    return supply_service.create_supply(db, data)
+    return supply_service.create_supply(db, data, scenario_id=scenario_id)
 
 
 @router.get(
@@ -36,10 +38,11 @@ def create_supply(
     summary="List all relief supplies",
 )
 def list_supplies(
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
-    """Retrieve all available relief supply definitions."""
-    return supply_service.get_supplies(db)
+    """Retrieve all available relief supply definitions for the active scenario."""
+    return supply_service.get_supplies(db, scenario_id=scenario_id)
 
 
 @router.get(
@@ -80,7 +83,7 @@ def update_supply(
         )
 
     if data.name:
-        existing = supply_service.get_supply_by_name(db, data.name)
+        existing = supply_service.get_supply_by_name(db, data.name, scenario_id=supply.scenario_id)
         if existing and existing.id != supply_id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

@@ -12,14 +12,16 @@ def get_all_demands(
     db: Session,
     village_id: Optional[int] = None,
     urgency_level: Optional[str] = None,
+    scenario_id: str = "original",
 ) -> List[VillageDemand]:
-    """Retrieve demands with optional village or urgency filtering."""
+    """Retrieve demands for a scenario with optional village or urgency filtering."""
     query = (
         db.query(VillageDemand)
         .options(
             joinedload(VillageDemand.village),
             joinedload(VillageDemand.supply),
         )
+        .filter(VillageDemand.scenario_id == scenario_id)
     )
 
     if village_id is not None:
@@ -58,8 +60,8 @@ def get_demand_by_village_and_supply(
     )
 
 
-def create_demand(db: Session, data: DemandCreate) -> VillageDemand:
-    """Record a new relief demand for a village."""
+def create_demand(db: Session, data: DemandCreate, scenario_id: str = "original") -> VillageDemand:
+    """Record a new relief demand for a village scoped to a scenario."""
     if data.required_quantity <= 0:
         raise ValueError("Required demand quantity must be positive")
 
@@ -70,6 +72,7 @@ def create_demand(db: Session, data: DemandCreate) -> VillageDemand:
         )
 
     demand = VillageDemand(
+        scenario_id=scenario_id,
         village_id=data.village_id,
         supply_id=data.supply_id,
         required_quantity=data.required_quantity,

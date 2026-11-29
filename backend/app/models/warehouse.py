@@ -11,6 +11,7 @@ class Warehouse(Base):
     __tablename__ = "warehouses"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    scenario_id = Column(String(64), nullable=False, default="original", server_default="original", index=True)
     name = Column(String(100), nullable=False, index=True)
     address = Column(Text, nullable=False)
     latitude = Column(Float, nullable=False)

@@ -4,6 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.database.session import get_db
+from app.core.dependencies import get_scenario_id
 from app.schemas.inventory import (
     InventoryCreate,
     InventoryUpdate,
@@ -40,6 +41,7 @@ def _to_response(inv) -> InventoryResponse:
 )
 def add_inventory(
     data: InventoryCreate,
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
     """Add available inventory to a warehouse.
@@ -67,7 +69,8 @@ def add_inventory(
             detail="Available inventory quantity cannot be negative.",
         )
 
-    record = inventory_service.create_or_increment_inventory(db, data)
+    effective_scenario = warehouse.scenario_id or scenario_id
+    record = inventory_service.create_or_increment_inventory(db, data, scenario_id=effective_scenario)
     return _to_response(record)
 
 
@@ -77,10 +80,11 @@ def add_inventory(
     summary="List all inventory records",
 )
 def list_all_inventory(
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
-    """Retrieve all inventory entries across all warehouses."""
-    records = inventory_service.get_all_inventory(db)
+    """Retrieve all inventory entries across all warehouses in the active scenario."""
+    records = inventory_service.get_all_inventory(db, scenario_id=scenario_id)
     return [_to_response(r) for r in records]
 
 
@@ -90,10 +94,11 @@ def list_all_inventory(
     summary="Get aggregated stock per supply type",
 )
 def get_stock_summary(
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
     """Retrieve overall available stock summarized per relief supply type."""
-    return inventory_service.get_overall_stock_summary(db)
+    return inventory_service.get_overall_stock_summary(db, scenario_id=scenario_id)
 
 
 @router.get(

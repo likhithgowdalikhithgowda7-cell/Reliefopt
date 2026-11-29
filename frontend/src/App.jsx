@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Header from './components/Header';
+import ScenarioBar from './components/ScenarioBar';
 import Footer from './components/Footer';
 import NotificationToast from './components/NotificationToast';
 import LandingPage from './pages/LandingPage';
@@ -11,7 +12,11 @@ import VillagesPage from './pages/VillagesPage';
 import DemandsPage from './pages/DemandsPage';
 import OptimizationPage from './pages/OptimizationPage';
 import AnalyticsMapsPage from './pages/AnalyticsMapsPage';
-import { checkBackendHealth } from './services/api';
+import {
+  checkBackendHealth,
+  optimizationApi,
+  setActiveScenarioId as setApiScenarioId,
+} from './services/api';
 import './styles/App.css';
 
 
@@ -28,12 +33,62 @@ export default function App() {
   const [currentTab, setCurrentTab] = useState(getInitialTab);
   const [notification, setNotification] = useState(null);
 
+  // Active scenario state (defaults to Original Project Data on open)
+  const [activeScenario, setActiveScenario] = useState('original');
+  const [scenarios, setScenarios] = useState([]);
+  const [switchingScenario, setSwitchingScenario] = useState(false);
+
   // Health check state
   const [status, setStatus] = useState('connecting'); // 'connecting' | 'connected' | 'unavailable'
 
   const showNotification = useCallback((type, message) => {
     setNotification({ type, message });
   }, []);
+
+  const refreshScenarios = useCallback(async () => {
+    const res = await optimizationApi.getScenarios();
+    if (res.success && Array.isArray(res.data)) {
+      setScenarios(res.data);
+    }
+  }, []);
+
+  useEffect(() => {
+    setApiScenarioId('original');
+    refreshScenarios();
+  }, [refreshScenarios]);
+
+  useEffect(() => {
+    refreshScenarios();
+  }, [currentTab, refreshScenarios]);
+
+  const handleSelectScenario = useCallback(
+    async (scenarioKey) => {
+      if (!scenarioKey || scenarioKey === activeScenario) return;
+      setSwitchingScenario(true);
+      try {
+        const targetMeta = scenarios.find((s) => s.key === scenarioKey);
+        if (scenarioKey !== 'original' && targetMeta && !targetMeta.is_seeded) {
+          const seedRes = await optimizationApi.seedScenario(scenarioKey, true);
+          if (!seedRes.success) {
+            showNotification('error', seedRes.error || 'Failed to initialize scenario.');
+            setSwitchingScenario(false);
+            return;
+          }
+        }
+        setApiScenarioId(scenarioKey);
+        setActiveScenario(scenarioKey);
+        await refreshScenarios();
+        const label =
+          scenarioKey === 'original'
+            ? 'Original Project Data'
+            : targetMeta?.title || scenarioKey;
+        showNotification('info', `Switched active dataset to: ${label}`);
+      } finally {
+        setSwitchingScenario(false);
+      }
+    },
+    [activeScenario, scenarios, refreshScenarios, showNotification]
+  );
 
   const handleSelectTab = (tabId) => {
     setCurrentTab(tabId);
@@ -83,6 +138,16 @@ export default function App() {
         onSelectTab={handleSelectTab}
       />
 
+      {/* Global Scenario Selector & Counts Bar */}
+      {currentTab !== 'landing' && (
+        <ScenarioBar
+          scenarios={scenarios}
+          activeScenarioId={activeScenario}
+          onSelectScenario={handleSelectScenario}
+          switchingScenario={switchingScenario}
+        />
+      )}
+
       {/* Main Page View */}
       <main className="app-main-content">
         {currentTab === 'landing' && (
@@ -93,6 +158,7 @@ export default function App() {
 
         {currentTab === 'dashboard' && (
           <DashboardPage
+            key={`dashboard-${activeScenario}`}
             onNavigate={handleSelectTab}
             showNotification={showNotification}
           />
@@ -100,6 +166,7 @@ export default function App() {
 
         {currentTab === 'warehouses' && (
           <WarehousesPage
+            key={`warehouses-${activeScenario}`}
             onNavigate={handleSelectTab}
             showNotification={showNotification}
           />
@@ -107,12 +174,14 @@ export default function App() {
 
         {currentTab === 'supplies' && (
           <SuppliesPage
+            key={`supplies-${activeScenario}`}
             showNotification={showNotification}
           />
         )}
 
         {currentTab === 'inventory' && (
           <InventoryPage
+            key={`inventory-${activeScenario}`}
             onNavigate={handleSelectTab}
             showNotification={showNotification}
           />
@@ -120,6 +189,7 @@ export default function App() {
 
         {currentTab === 'villages' && (
           <VillagesPage
+            key={`villages-${activeScenario}`}
             onNavigate={handleSelectTab}
             showNotification={showNotification}
           />
@@ -127,6 +197,7 @@ export default function App() {
 
         {currentTab === 'demands' && (
           <DemandsPage
+            key={`demands-${activeScenario}`}
             onNavigate={handleSelectTab}
             showNotification={showNotification}
           />
@@ -134,13 +205,17 @@ export default function App() {
 
         {currentTab === 'optimization' && (
           <OptimizationPage
+            key={`optimization-${activeScenario}`}
             onNavigate={handleSelectTab}
             showNotification={showNotification}
+            onSelectScenario={handleSelectScenario}
+            onDataMutated={refreshScenarios}
           />
         )}
 
         {currentTab === 'analytics_maps' && (
           <AnalyticsMapsPage
+            key={`analytics-${activeScenario}`}
             onNavigate={handleSelectTab}
             showNotification={showNotification}
           />

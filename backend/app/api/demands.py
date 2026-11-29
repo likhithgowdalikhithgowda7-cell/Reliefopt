@@ -4,6 +4,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.database.session import get_db
+from app.core.dependencies import get_scenario_id
 from app.schemas.demand import DemandCreate, DemandUpdate, DemandResponse
 import app.services.demand_service as demand_service
 import app.services.village_service as village_service
@@ -39,6 +40,7 @@ def _to_response(d) -> DemandResponse:
 )
 def create_demand(
     data: DemandCreate,
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
     """Record relief demand with an urgency level (Low, Medium, High, Critical)."""
@@ -57,7 +59,8 @@ def create_demand(
         )
 
     try:
-        demand = demand_service.create_demand(db, data)
+        effective_scenario = village.scenario_id or scenario_id
+        demand = demand_service.create_demand(db, data, scenario_id=effective_scenario)
         return _to_response(demand)
     except ValueError as exc:
         raise HTTPException(
@@ -74,10 +77,13 @@ def create_demand(
 def list_demands(
     village_id: Optional[int] = Query(None, description="Filter demands for a specific village"),
     urgency: Optional[str] = Query(None, description="Filter by urgency: Low, Medium, High, or Critical"),
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
-    """Retrieve all demand records, optionally filtering by village or urgency."""
-    demands = demand_service.get_all_demands(db, village_id=village_id, urgency_level=urgency)
+    """Retrieve all demand records for the active scenario, optionally filtering by village or urgency."""
+    demands = demand_service.get_all_demands(
+        db, village_id=village_id, urgency_level=urgency, scenario_id=scenario_id
+    )
     return [_to_response(d) for d in demands]
 
 

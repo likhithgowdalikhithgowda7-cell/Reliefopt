@@ -20,6 +20,7 @@ class AffectedVillage(Base):
     __tablename__ = "affected_villages"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    scenario_id = Column(String(64), nullable=False, default="original", server_default="original", index=True)
     name = Column(String(100), nullable=False, index=True)
     district = Column(String(100), nullable=False, index=True)
     state = Column(String(100), nullable=False)

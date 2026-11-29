@@ -8,9 +8,9 @@ from app.models.inventory import WarehouseInventory
 from app.schemas.warehouse import WarehouseCreate, WarehouseUpdate
 
 
-def get_warehouses(db: Session, active_only: bool = False) -> List[Warehouse]:
-    """Retrieve all warehouses, optionally filtering by active status."""
-    query = db.query(Warehouse)
+def get_warehouses(db: Session, active_only: bool = False, scenario_id: str = "original") -> List[Warehouse]:
+    """Retrieve all warehouses for a scenario, optionally filtering by active status."""
+    query = db.query(Warehouse).filter(Warehouse.scenario_id == scenario_id)
     if active_only:
         query = query.filter(Warehouse.is_active == True)
     return query.order_by(Warehouse.id.asc()).all()
@@ -21,14 +21,22 @@ def get_warehouse_by_id(db: Session, warehouse_id: int) -> Optional[Warehouse]:
     return db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
 
 
-def get_warehouse_by_name(db: Session, name: str) -> Optional[Warehouse]:
-    """Retrieve warehouse by exact name (case-insensitive)."""
-    return db.query(Warehouse).filter(func.lower(Warehouse.name) == name.strip().lower()).first()
+def get_warehouse_by_name(db: Session, name: str, scenario_id: str = "original") -> Optional[Warehouse]:
+    """Retrieve warehouse by exact name within a scenario (case-insensitive)."""
+    return (
+        db.query(Warehouse)
+        .filter(
+            Warehouse.scenario_id == scenario_id,
+            func.lower(Warehouse.name) == name.strip().lower(),
+        )
+        .first()
+    )
 
 
-def create_warehouse(db: Session, data: WarehouseCreate) -> Warehouse:
-    """Create a new warehouse entity."""
+def create_warehouse(db: Session, data: WarehouseCreate, scenario_id: str = "original") -> Warehouse:
+    """Create a new warehouse entity scoped to a scenario."""
     warehouse = Warehouse(
+        scenario_id=scenario_id,
         name=data.name.strip(),
         address=data.address.strip(),
         latitude=data.latitude,

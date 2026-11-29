@@ -4,6 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.database.session import get_db
+from app.core.dependencies import get_scenario_id
 from app.schemas.village import VillageCreate, VillageUpdate, VillageResponse
 import app.services.village_service as village_service
 
@@ -18,16 +19,19 @@ router = APIRouter(prefix="/villages", tags=["Affected Villages"])
 )
 def create_village(
     data: VillageCreate,
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
     """Register an affected village with coordinates, district, and population."""
-    existing = village_service.get_village_by_name_and_district(db, data.name, data.district)
+    existing = village_service.get_village_by_name_and_district(
+        db, data.name, data.district, scenario_id=scenario_id
+    )
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Village '{data.name.strip()}' in district '{data.district.strip()}' is already registered.",
         )
-    village = village_service.create_village(db, data)
+    village = village_service.create_village(db, data, scenario_id=scenario_id)
     resp = VillageResponse.model_validate(village)
     resp.total_demands_count = len(village.demands)
     return resp
@@ -40,10 +44,11 @@ def create_village(
 )
 def list_villages(
     active_only: bool = Query(False, description="Filter for active villages only"),
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
-    """Retrieve all affected villages."""
-    villages = village_service.get_villages(db, active_only=active_only)
+    """Retrieve all affected villages for the active scenario."""
+    villages = village_service.get_villages(db, active_only=active_only, scenario_id=scenario_id)
     results = []
     for v in villages:
         item = VillageResponse.model_validate(v)
@@ -94,7 +99,9 @@ def update_village(
     if data.name or data.district:
         check_name = data.name if data.name else village.name
         check_dist = data.district if data.district else village.district
-        existing = village_service.get_village_by_name_and_district(db, check_name, check_dist)
+        existing = village_service.get_village_by_name_and_district(
+            db, check_name, check_dist, scenario_id=village.scenario_id
+        )
         if existing and existing.id != village_id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

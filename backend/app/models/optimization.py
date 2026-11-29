@@ -22,6 +22,7 @@ class OptimizationRun(Base):
     __tablename__ = "optimization_runs"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    scenario_id = Column(String(64), nullable=False, default="original", server_default="original", index=True)
     run_id = Column(String(50), unique=True, index=True, nullable=False)
     status = Column(String(30), nullable=False)  # OPTIMAL, FEASIBLE, INFEASIBLE, NO_SOLUTION, ERROR
     created_at = Column(

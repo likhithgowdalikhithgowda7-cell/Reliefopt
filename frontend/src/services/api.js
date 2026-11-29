@@ -6,6 +6,16 @@
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
 
+let activeScenarioId = 'original';
+
+export function getActiveScenarioId() {
+  return activeScenarioId;
+}
+
+export function setActiveScenarioId(scenarioId) {
+  activeScenarioId = scenarioId || 'original';
+}
+
 /**
  * Generic fetch wrapper with timeout, JSON parsing, and unified error handling.
  */
@@ -16,6 +26,7 @@ async function request(endpoint, options = {}, timeoutMs = 8000) {
 
   const headers = {
     Accept: 'application/json',
+    'X-Scenario-ID': activeScenarioId,
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     ...options.headers,
   };

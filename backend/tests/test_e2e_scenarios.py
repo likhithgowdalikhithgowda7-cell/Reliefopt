@@ -71,8 +71,8 @@ def test_e2e_assam_flood_sufficient_inventory_workflow(client: TestClient, db_se
         assert usage["remaining_stock"] >= 0.0
         assert round(usage["initial_available"] - usage["allocated_quantity"], 2) == round(usage["remaining_stock"], 2)
 
-    # 3. Verify cross-module reflection in Dashboard API
-    dash_resp = client.get("/api/dashboard/summary")
+    # 3. Verify cross-module reflection in Dashboard API for the seeded scenario
+    dash_resp = client.get("/api/dashboard/summary?scenario_id=assam_flood")
     assert dash_resp.status_code == 200
     dash_data = dash_resp.json()
     assert dash_data["total_warehouses"] >= 3

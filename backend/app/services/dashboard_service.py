@@ -10,30 +10,47 @@ from app.models.demand import VillageDemand
 from app.schemas.dashboard import DashboardSummary
 
 
-def get_dashboard_summary(db: Session) -> DashboardSummary:
-    """Compute real database-backed metrics for the ReliefOpt dashboard."""
-    total_warehouses = db.query(func.count(Warehouse.id)).scalar() or 0
-    total_active_villages = (
-        db.query(func.count(AffectedVillage.id))
-        .filter(AffectedVillage.is_active == True)
+def get_dashboard_summary(db: Session, scenario_id: str = "original") -> DashboardSummary:
+    """Compute real database-backed metrics for the ReliefOpt dashboard scoped to a scenario."""
+    total_warehouses = (
+        db.query(func.count(Warehouse.id))
+        .filter(Warehouse.scenario_id == scenario_id)
         .scalar()
         or 0
     )
-    total_supply_types = db.query(func.count(ReliefSupply.id)).scalar() or 0
+    total_active_villages = (
+        db.query(func.count(AffectedVillage.id))
+        .filter(AffectedVillage.scenario_id == scenario_id, AffectedVillage.is_active == True)
+        .scalar()
+        or 0
+    )
+    total_supply_types = (
+        db.query(func.count(ReliefSupply.id))
+        .filter(ReliefSupply.scenario_id == scenario_id)
+        .scalar()
+        or 0
+    )
 
     total_available_inventory = (
-        db.query(func.coalesce(func.sum(WarehouseInventory.available_quantity), 0.0)).scalar()
+        db.query(func.coalesce(func.sum(WarehouseInventory.available_quantity), 0.0))
+        .filter(WarehouseInventory.scenario_id == scenario_id)
+        .scalar()
         or 0.0
     )
 
     total_recorded_demand = (
-        db.query(func.coalesce(func.sum(VillageDemand.required_quantity), 0.0)).scalar()
+        db.query(func.coalesce(func.sum(VillageDemand.required_quantity), 0.0))
+        .filter(VillageDemand.scenario_id == scenario_id)
+        .scalar()
         or 0.0
     )
 
     critical_demands = (
         db.query(func.count(VillageDemand.id))
-        .filter(VillageDemand.urgency_level == "Critical")
+        .filter(
+            VillageDemand.scenario_id == scenario_id,
+            VillageDemand.urgency_level == "Critical",
+        )
         .scalar()
         or 0
     )
@@ -41,6 +58,7 @@ def get_dashboard_summary(db: Session) -> DashboardSummary:
     # Breakdown by all urgency levels
     urgency_rows = (
         db.query(VillageDemand.urgency_level, func.count(VillageDemand.id))
+        .filter(VillageDemand.scenario_id == scenario_id)
         .group_by(VillageDemand.urgency_level)
         .all()
     )

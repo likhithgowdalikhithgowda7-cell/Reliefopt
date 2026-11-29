@@ -24,7 +24,9 @@ TestingSessionLocal = sessionmaker(
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_database():
-    """Ensure all tables are created on the test database at session start."""
+    """Ensure all tables match current ORM models on the isolated test database at session start."""
+    if settings.TEST_DATABASE_URL and settings.TEST_DATABASE_URL != settings.DATABASE_URL:
+        Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     yield
 

@@ -34,7 +34,12 @@ import { optimizationApi, transportCostsApi, warehousesApi, villagesApi, supplie
 import Modal from '../components/Modal';
 import EmptyState from '../components/EmptyState';
 
-export default function OptimizationPage({ onNavigate, showNotification }) {
+export default function OptimizationPage({
+  onNavigate,
+  showNotification,
+  onSelectScenario,
+  onDataMutated,
+}) {
   const [activeSubTab, setActiveSubTab] = useState('solver'); // 'solver' | 'costs' | 'history'
 
   // Readiness overview state
@@ -173,13 +178,18 @@ export default function OptimizationPage({ onNavigate, showNotification }) {
       if (res.success && res.data) {
         showNotification?.('success', `Scenario "${res.data.title}" loaded successfully! Allocation plan generated.`);
         setSampleDisasterModalOpen(false);
-        fetchOverview();
-        fetchCosts();
-        fetchRuns();
-        fetchDropdowns();
-        if (res.data.optimization_run_id) {
-          handleInspectRun(res.data.optimization_run_id);
+        if (onSelectScenario) {
+          await onSelectScenario(selectedScenarioKey);
+        } else {
+          fetchOverview();
+          fetchCosts();
+          fetchRuns();
+          fetchDropdowns();
+          if (res.data.optimization_run_id) {
+            handleInspectRun(res.data.optimization_run_id);
+          }
         }
+        onDataMutated?.();
       } else {
         showNotification?.('error', res.error || 'Failed to seed disaster scenario.');
       }

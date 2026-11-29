@@ -92,14 +92,58 @@ def get_analytics_overview(
     village_id: Optional[int] = None,
     supply_id: Optional[int] = None,
     urgency: Optional[str] = None,
+    scenario_id: str = "original",
 ) -> AnalyticsOverviewResponse:
-    """Consolidate PostgreSQL data into map geometries, KPIs and Plotly datasets."""
-    # 1. Fetch Entities
-    warehouses = db.query(Warehouse).order_by(Warehouse.id).all()
-    villages = db.query(AffectedVillage).filter(AffectedVillage.is_active == True).order_by(AffectedVillage.id).all()
-    supplies = db.query(ReliefSupply).order_by(ReliefSupply.id).all()
-    all_demands = db.query(VillageDemand).all()
-    all_inventories = db.query(WarehouseInventory).all()
+    """Consolidate PostgreSQL data into map geometries, KPIs and Plotly datasets for a scenario."""
+    # Determine Selected Optimization Run first so we know target_scenario_id
+    selected_run: Optional[OptimizationRun] = None
+    if plan_id is not None:
+        selected_run = db.query(OptimizationRun).filter(OptimizationRun.id == plan_id).first()
+        target_scenario_id = selected_run.scenario_id if selected_run else scenario_id
+    else:
+        target_scenario_id = scenario_id
+        selected_run = (
+            db.query(OptimizationRun)
+            .filter(
+                OptimizationRun.scenario_id == target_scenario_id,
+                OptimizationRun.status.in_(["OPTIMAL", "FEASIBLE"]),
+            )
+            .order_by(desc(OptimizationRun.id))
+            .first()
+        )
+
+    # 1. Fetch Entities strictly for target_scenario_id
+    warehouses = (
+        db.query(Warehouse)
+        .filter(Warehouse.scenario_id == target_scenario_id)
+        .order_by(Warehouse.id)
+        .all()
+    )
+    villages = (
+        db.query(AffectedVillage)
+        .filter(
+            AffectedVillage.scenario_id == target_scenario_id,
+            AffectedVillage.is_active == True,
+        )
+        .order_by(AffectedVillage.id)
+        .all()
+    )
+    supplies = (
+        db.query(ReliefSupply)
+        .filter(ReliefSupply.scenario_id == target_scenario_id)
+        .order_by(ReliefSupply.id)
+        .all()
+    )
+    all_demands = (
+        db.query(VillageDemand)
+        .filter(VillageDemand.scenario_id == target_scenario_id)
+        .all()
+    )
+    all_inventories = (
+        db.query(WarehouseInventory)
+        .filter(WarehouseInventory.scenario_id == target_scenario_id)
+        .all()
+    )
 
     # Lookups
     warehouse_dict: Dict[int, Warehouse] = {w.id: w for w in warehouses}
@@ -148,19 +192,6 @@ def get_analytics_overview(
                 stock_by_supply=stock_dict,
                 has_valid_coordinates=is_valid,
             )
-        )
-
-    # 3. Determine Selected Optimization Run
-    selected_run: Optional[OptimizationRun] = None
-    if plan_id is not None:
-        selected_run = db.query(OptimizationRun).filter(OptimizationRun.id == plan_id).first()
-    else:
-        # Default to latest non-scenario or latest run
-        selected_run = (
-            db.query(OptimizationRun)
-            .filter(OptimizationRun.status.in_(["OPTIMAL", "FEASIBLE"]))
-            .order_by(desc(OptimizationRun.id))
-            .first()
         )
 
     # Allocations and Unmet Demand from the selected run
@@ -387,8 +418,14 @@ def get_analytics_overview(
             )
         )
 
-    # Chart 5: Historical Plan Cost Comparisons
-    all_runs = db.query(OptimizationRun).order_by(OptimizationRun.id).limit(10).all()
+    # Chart 5: Historical Plan Cost Comparisons (scoped to target_scenario_id)
+    all_runs = (
+        db.query(OptimizationRun)
+        .filter(OptimizationRun.scenario_id == target_scenario_id)
+        .order_by(OptimizationRun.id)
+        .limit(10)
+        .all()
+    )
     plan_cost_comparisons: List[PlanCostComparisonItem] = [
         PlanCostComparisonItem(
             run_id=str(r.id),

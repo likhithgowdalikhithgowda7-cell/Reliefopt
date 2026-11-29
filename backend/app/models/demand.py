@@ -22,6 +22,7 @@ class VillageDemand(Base):
     __tablename__ = "village_demands"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    scenario_id = Column(String(64), nullable=False, default="original", server_default="original", index=True)
     village_id = Column(
         Integer,
         ForeignKey("affected_villages.id", ondelete="CASCADE"),

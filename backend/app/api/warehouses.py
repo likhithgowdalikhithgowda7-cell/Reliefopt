@@ -4,6 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.database.session import get_db
+from app.core.dependencies import get_scenario_id
 from app.schemas.warehouse import WarehouseCreate, WarehouseUpdate, WarehouseResponse
 import app.services.warehouse_service as warehouse_service
 
@@ -18,16 +19,17 @@ router = APIRouter(prefix="/warehouses", tags=["Warehouses"])
 )
 def create_warehouse(
     data: WarehouseCreate,
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
     """Register a new relief warehouse with coordinates and address."""
-    existing = warehouse_service.get_warehouse_by_name(db, data.name)
+    existing = warehouse_service.get_warehouse_by_name(db, data.name, scenario_id=scenario_id)
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A warehouse with the name '{data.name.strip()}' already exists.",
         )
-    warehouse = warehouse_service.create_warehouse(db, data)
+    warehouse = warehouse_service.create_warehouse(db, data, scenario_id=scenario_id)
     resp = WarehouseResponse.model_validate(warehouse)
     resp.total_inventory_items = len(warehouse.inventories)
     return resp
@@ -40,10 +42,11 @@ def create_warehouse(
 )
 def list_warehouses(
     active_only: bool = Query(False, description="Filter for active warehouses only"),
+    scenario_id: str = Depends(get_scenario_id),
     db: Session = Depends(get_db),
 ):
-    """Retrieve all warehouses stored in the database."""
-    warehouses = warehouse_service.get_warehouses(db, active_only=active_only)
+    """Retrieve all warehouses stored in the database for the active scenario."""
+    warehouses = warehouse_service.get_warehouses(db, active_only=active_only, scenario_id=scenario_id)
     results = []
     for w in warehouses:
         item = WarehouseResponse.model_validate(w)
@@ -92,7 +95,7 @@ def update_warehouse(
         )
 
     if data.name:
-        existing = warehouse_service.get_warehouse_by_name(db, data.name)
+        existing = warehouse_service.get_warehouse_by_name(db, data.name, scenario_id=warehouse.scenario_id)
         if existing and existing.id != warehouse_id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

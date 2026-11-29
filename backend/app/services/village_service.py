@@ -7,9 +7,9 @@ from app.models.village import AffectedVillage
 from app.schemas.village import VillageCreate, VillageUpdate
 
 
-def get_villages(db: Session, active_only: bool = False) -> List[AffectedVillage]:
-    """Retrieve all affected villages, optionally filtering for active ones."""
-    query = db.query(AffectedVillage)
+def get_villages(db: Session, active_only: bool = False, scenario_id: str = "original") -> List[AffectedVillage]:
+    """Retrieve all affected villages for a scenario, optionally filtering for active ones."""
+    query = db.query(AffectedVillage).filter(AffectedVillage.scenario_id == scenario_id)
     if active_only:
         query = query.filter(AffectedVillage.is_active == True)
     return query.order_by(AffectedVillage.district.asc(), AffectedVillage.name.asc()).all()
@@ -20,11 +20,14 @@ def get_village_by_id(db: Session, village_id: int) -> Optional[AffectedVillage]
     return db.query(AffectedVillage).filter(AffectedVillage.id == village_id).first()
 
 
-def get_village_by_name_and_district(db: Session, name: str, district: str) -> Optional[AffectedVillage]:
-    """Retrieve village by name and district."""
+def get_village_by_name_and_district(
+    db: Session, name: str, district: str, scenario_id: str = "original"
+) -> Optional[AffectedVillage]:
+    """Retrieve village by name and district within a scenario."""
     return (
         db.query(AffectedVillage)
         .filter(
+            AffectedVillage.scenario_id == scenario_id,
             func.lower(AffectedVillage.name) == name.strip().lower(),
             func.lower(AffectedVillage.district) == district.strip().lower(),
         )
@@ -32,9 +35,10 @@ def get_village_by_name_and_district(db: Session, name: str, district: str) -> O
     )
 
 
-def create_village(db: Session, data: VillageCreate) -> AffectedVillage:
-    """Register a new flood-affected village."""
+def create_village(db: Session, data: VillageCreate, scenario_id: str = "original") -> AffectedVillage:
+    """Register a new flood-affected village scoped to a scenario."""
     village = AffectedVillage(
+        scenario_id=scenario_id,
         name=data.name.strip(),
         district=data.district.strip(),
         state=data.state.strip(),

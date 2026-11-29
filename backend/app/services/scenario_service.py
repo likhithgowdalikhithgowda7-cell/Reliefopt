@@ -1,7 +1,8 @@
 """Scenario management service for realistic multi-region Indian disaster relief test scenarios."""
 
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from app.models.warehouse import Warehouse
 from app.models.village import AffectedVillage
@@ -9,7 +10,8 @@ from app.models.supply import ReliefSupply
 from app.models.inventory import WarehouseInventory
 from app.models.demand import VillageDemand
 from app.models.transport_cost import TransportationCost
-from app.services.transport_cost_service import _haversine_distance
+from app.models.optimization import OptimizationRun
+from app.services.transport_cost_service import seed_sample_demonstration_costs
 from app.services.optimization_service import solve_and_persist
 
 
@@ -353,7 +355,7 @@ SCENARIOS_DATA: Dict[str, Dict[str, Any]] = {
         ],
     },
     "gujarat_cyclone": {
-        "title": "Gujarat Kutch Coastal Cyclone Emergency",
+        "title": "Gujarat Cyclone Biparjoy Coastal Surge",
         "disaster_type": "Cyclone",
         "region": "Western India (Arabian Sea Coast)",
         "description": "Very severe cyclonic storm making landfall along the Kutch coastline. Tests tidal surge inundation demand, multi-port warehousing, and severe drinking water deficit allocation.",
@@ -444,134 +446,215 @@ SCENARIOS_DATA: Dict[str, Dict[str, Any]] = {
 }
 
 
+def _get_scenario_counts(db: Session, scenario_id: str) -> Dict[str, int]:
+    """Compute live database entity counts for a given scenario_id."""
+    wh_count = db.query(func.count(Warehouse.id)).filter(Warehouse.scenario_id == scenario_id).scalar() or 0
+    vil_count = db.query(func.count(AffectedVillage.id)).filter(AffectedVillage.scenario_id == scenario_id).scalar() or 0
+    sup_count = db.query(func.count(ReliefSupply.id)).filter(ReliefSupply.scenario_id == scenario_id).scalar() or 0
+    inv_count = db.query(func.count(WarehouseInventory.id)).filter(WarehouseInventory.scenario_id == scenario_id).scalar() or 0
+    dem_count = db.query(func.count(VillageDemand.id)).filter(VillageDemand.scenario_id == scenario_id).scalar() or 0
+    cost_count = db.query(func.count(TransportationCost.id)).filter(TransportationCost.scenario_id == scenario_id).scalar() or 0
+    runs_count = db.query(func.count(OptimizationRun.id)).filter(OptimizationRun.scenario_id == scenario_id).scalar() or 0
+    return {
+        "warehouses_count": wh_count,
+        "villages_count": vil_count,
+        "supplies_count": sup_count,
+        "inventory_count": inv_count,
+        "demands_count": dem_count,
+        "transport_costs_count": cost_count,
+        "expected_routes_count": wh_count * vil_count,
+        "runs_count": runs_count,
+    }
+
+
+def _ensure_scenario_supplies_isolated(db: Session, scenario_key: str, supplies_cfg: List[Dict[str, str]]) -> Dict[str, ReliefSupply]:
+    """Ensure scenario has its own ReliefSupply rows and remap any legacy cross-scenario supply_ids."""
+    supplies_map: Dict[str, ReliefSupply] = {}
+    for s_data in supplies_cfg:
+        existing = (
+            db.query(ReliefSupply)
+            .filter(
+                ReliefSupply.scenario_id == scenario_key,
+                ReliefSupply.name == s_data["name"],
+            )
+            .first()
+        )
+        if not existing:
+            existing = ReliefSupply(scenario_id=scenario_key, **s_data)
+            db.add(existing)
+            db.flush()
+        supplies_map[s_data["name"]] = existing
+
+    # Remap any existing inventories/demands in this scenario whose supply_id belongs to another scenario
+    id_by_name = {name: sup.id for name, sup in supplies_map.items()}
+    all_sup_names = {s.id: s.name for s in db.query(ReliefSupply).all()}
+
+    for inv in db.query(WarehouseInventory).filter(WarehouseInventory.scenario_id == scenario_key).all():
+        s_name = all_sup_names.get(inv.supply_id)
+        if s_name and s_name in id_by_name and inv.supply_id != id_by_name[s_name]:
+            inv.supply_id = id_by_name[s_name]
+
+    for dem in db.query(VillageDemand).filter(VillageDemand.scenario_id == scenario_key).all():
+        s_name = all_sup_names.get(dem.supply_id)
+        if s_name and s_name in id_by_name and dem.supply_id != id_by_name[s_name]:
+            dem.supply_id = id_by_name[s_name]
+
+    db.flush()
+    return supplies_map
+
+
 def seed_scenario(
     db: Session,
     scenario_key: str,
     run_solver: bool = True,
 ) -> Dict[str, Any]:
-    """Seed a realistic disaster relief scenario into the database and optionally execute optimization."""
+    """Activate or seed an isolated disaster relief scenario without modifying other scenarios."""
+    if scenario_key == "original":
+        counts = _get_scenario_counts(db, "original")
+        latest_run = (
+            db.query(OptimizationRun)
+            .filter(OptimizationRun.scenario_id == "original")
+            .order_by(OptimizationRun.id.desc())
+            .first()
+        )
+        return {
+            "scenario_key": "original",
+            "title": "Original Project Data",
+            "disaster_type": "Baseline",
+            "region": "Assam & Karnataka (Original Dataset)",
+            "description": "Preserved original ReliefOpt project dataset.",
+            "is_demo": False,
+            "already_seeded": True,
+            **counts,
+            "optimization_run_id": latest_run.run_id if latest_run else None,
+            "solver_status": latest_run.status if latest_run else None,
+            "overall_fulfilment_pct": latest_run.overall_fulfilment_pct if latest_run else None,
+            "critical_fulfilment_pct": latest_run.critical_fulfilment_pct if latest_run else None,
+            "total_transport_cost": latest_run.total_transport_cost if latest_run else None,
+        }
+
     if scenario_key not in SCENARIOS_DATA:
         raise ValueError(
             f"Unknown scenario '{scenario_key}'. Available: {', '.join(SCENARIOS_DATA.keys())}"
         )
 
     config = SCENARIOS_DATA[scenario_key]
+    existing_counts = _get_scenario_counts(db, scenario_key)
+    already_seeded = (
+        existing_counts["warehouses_count"] > 0
+        and existing_counts["villages_count"] > 0
+    )
 
-    # 1. Ensure Supplies exist
-    supplies_map: Dict[str, ReliefSupply] = {}
-    for s_data in config["supplies"]:
-        existing = db.query(ReliefSupply).filter(ReliefSupply.name == s_data["name"]).first()
-        if not existing:
-            existing = ReliefSupply(**s_data)
-            db.add(existing)
-            db.flush()
-        supplies_map[s_data["name"]] = existing
+    # Always ensure supplies for this scenario are isolated
+    supplies_map = _ensure_scenario_supplies_isolated(db, scenario_key, config["supplies"])
 
-    # 2. Upsert Warehouses
-    wh_map: Dict[str, Warehouse] = {}
-    for w_data in config["warehouses"]:
-        existing_wh = db.query(Warehouse).filter(Warehouse.name == w_data["name"]).first()
-        if not existing_wh:
-            existing_wh = Warehouse(**w_data, is_active=True)
-            db.add(existing_wh)
-            db.flush()
-        else:
-            existing_wh.latitude = w_data["latitude"]
-            existing_wh.longitude = w_data["longitude"]
-            existing_wh.address = w_data["address"]
-            existing_wh.is_active = True
-            db.flush()
-        wh_map[w_data["name"]] = existing_wh
-
-    # 3. Upsert Villages
-    vil_map: Dict[str, AffectedVillage] = {}
-    for v_data in config["villages"]:
-        existing_v = (
-            db.query(AffectedVillage)
-            .filter(
-                AffectedVillage.name == v_data["name"],
-                AffectedVillage.district == v_data["district"],
+    if not already_seeded:
+        # 2. Create Warehouses scoped to scenario_key
+        wh_map: Dict[str, Warehouse] = {}
+        for w_data in config["warehouses"]:
+            existing_wh = (
+                db.query(Warehouse)
+                .filter(Warehouse.scenario_id == scenario_key, Warehouse.name == w_data["name"])
+                .first()
             )
-            .first()
-        )
-        if not existing_v:
-            existing_v = AffectedVillage(**v_data, is_active=True)
-            db.add(existing_v)
-            db.flush()
-        else:
-            existing_v.latitude = v_data["latitude"]
-            existing_v.longitude = v_data["longitude"]
-            existing_v.population = v_data["population"]
-            existing_v.is_active = True
-            db.flush()
-        vil_map[v_data["name"]] = existing_v
+            if not existing_wh:
+                existing_wh = Warehouse(scenario_id=scenario_key, **w_data, is_active=True)
+                db.add(existing_wh)
+                db.flush()
+            wh_map[w_data["name"]] = existing_wh
 
-    # 4. Set Warehouse Inventory
-    for (wh_name, sup_name), qty in config["inventories"].items():
-        wh = wh_map.get(wh_name)
-        sup = supplies_map.get(sup_name)
-        if not wh or not sup:
-            continue
-        inv = (
-            db.query(WarehouseInventory)
-            .filter(
-                WarehouseInventory.warehouse_id == wh.id,
-                WarehouseInventory.supply_id == sup.id,
+        # 3. Create Villages scoped to scenario_key
+        vil_map: Dict[str, AffectedVillage] = {}
+        for v_data in config["villages"]:
+            existing_v = (
+                db.query(AffectedVillage)
+                .filter(
+                    AffectedVillage.scenario_id == scenario_key,
+                    AffectedVillage.name == v_data["name"],
+                    AffectedVillage.district == v_data["district"],
+                )
+                .first()
             )
-            .first()
-        )
-        if not inv:
-            inv = WarehouseInventory(
-                warehouse_id=wh.id,
-                supply_id=sup.id,
-                available_quantity=float(qty),
-            )
-            db.add(inv)
-        else:
-            inv.available_quantity = float(qty)
-    db.flush()
+            if not existing_v:
+                existing_v = AffectedVillage(scenario_id=scenario_key, **v_data, is_active=True)
+                db.add(existing_v)
+                db.flush()
+            vil_map[v_data["name"]] = existing_v
 
-    # 5. Set Village Demands
-    for vil_name, sup_name, qty, urgency in config["demands"]:
-        vil = vil_map.get(vil_name)
-        sup = supplies_map.get(sup_name)
-        if not vil or not sup:
-            continue
-        demand = (
-            db.query(VillageDemand)
-            .filter(
-                VillageDemand.village_id == vil.id,
-                VillageDemand.supply_id == sup.id,
+        # 4. Set Warehouse Inventory scoped to scenario_key
+        for (wh_name, sup_name), qty in config["inventories"].items():
+            wh = wh_map.get(wh_name)
+            sup = supplies_map.get(sup_name)
+            if not wh or not sup:
+                continue
+            inv = (
+                db.query(WarehouseInventory)
+                .filter(
+                    WarehouseInventory.scenario_id == scenario_key,
+                    WarehouseInventory.warehouse_id == wh.id,
+                    WarehouseInventory.supply_id == sup.id,
+                )
+                .first()
             )
-            .first()
-        )
-        if not demand:
-            demand = VillageDemand(
-                village_id=vil.id,
-                supply_id=sup.id,
-                required_quantity=float(qty),
-                urgency_level=urgency,
-                remarks=f"Seeded for scenario: {config['title']}",
-            )
-            db.add(demand)
-        else:
-            demand.required_quantity = float(qty)
-            demand.urgency_level = urgency
-    db.flush()
+            if not inv:
+                inv = WarehouseInventory(
+                    scenario_id=scenario_key,
+                    warehouse_id=wh.id,
+                    supply_id=sup.id,
+                    available_quantity=float(qty),
+                )
+                db.add(inv)
+        db.flush()
 
-    # 6. Auto-generate realistic Haversine Transportation Costs for all pairs in database
-    from app.services.transport_cost_service import seed_sample_demonstration_costs
-    seed_sample_demonstration_costs(db)
+        # 5. Set Village Demands scoped to scenario_key
+        for vil_name, sup_name, qty, urgency in config["demands"]:
+            vil = vil_map.get(vil_name)
+            sup = supplies_map.get(sup_name)
+            if not vil or not sup:
+                continue
+            demand = (
+                db.query(VillageDemand)
+                .filter(
+                    VillageDemand.scenario_id == scenario_key,
+                    VillageDemand.village_id == vil.id,
+                    VillageDemand.supply_id == sup.id,
+                )
+                .first()
+            )
+            if not demand:
+                demand = VillageDemand(
+                    scenario_id=scenario_key,
+                    village_id=vil.id,
+                    supply_id=sup.id,
+                    required_quantity=float(qty),
+                    urgency_level=urgency,
+                    remarks=f"Synthetic demo data for scenario: {config['title']}",
+                )
+                db.add(demand)
+        db.flush()
+
+    # 6. Populate any missing Haversine Transportation Costs strictly within scenario_key
+    seed_sample_demonstration_costs(db, scenario_id=scenario_key)
     db.commit()
 
-    # 7. Optionally execute Google OR-Tools optimization run
+    # 7. Execute Google OR-Tools optimization run only if requested and either freshly seeded or no runs exist yet
+    latest_run = (
+        db.query(OptimizationRun)
+        .filter(OptimizationRun.scenario_id == scenario_key)
+        .order_by(OptimizationRun.id.desc())
+        .first()
+    )
     solve_result = None
-    if run_solver:
+    if run_solver and (not already_seeded or latest_run is None):
         solve_result = solve_and_persist(
             db,
             scenario_name=f"{config['title']} (Baseline)",
             is_scenario=False,
+            scenario_id=scenario_key,
         )
+
+    final_counts = _get_scenario_counts(db, scenario_key)
+    active_run = solve_result or latest_run
 
     return {
         "scenario_key": scenario_key,
@@ -579,30 +662,78 @@ def seed_scenario(
         "disaster_type": config.get("disaster_type", "Disaster"),
         "region": config["region"],
         "description": config["description"],
-        "warehouses_count": len(wh_map),
-        "villages_count": len(vil_map),
-        "supplies_count": len(supplies_map),
-        "demands_count": len(config["demands"]),
-        "optimization_run_id": solve_result.run_id if solve_result else None,
-        "solver_status": solve_result.status if solve_result else None,
-        "overall_fulfilment_pct": solve_result.overall_fulfilment_pct if solve_result else None,
-        "critical_fulfilment_pct": solve_result.critical_fulfilment_pct if solve_result else None,
-        "total_transport_cost": solve_result.total_transport_cost if solve_result else None,
+        "is_demo": True,
+        "already_seeded": already_seeded,
+        **final_counts,
+        "optimization_run_id": active_run.run_id if active_run else None,
+        "solver_status": active_run.status if active_run else None,
+        "overall_fulfilment_pct": active_run.overall_fulfilment_pct if active_run else None,
+        "critical_fulfilment_pct": active_run.critical_fulfilment_pct if active_run else None,
+        "total_transport_cost": active_run.total_transport_cost if active_run else None,
     }
 
 
-def list_available_scenarios() -> List[Dict[str, Any]]:
-    """Return catalog of available Indian disaster relief scenarios."""
-    return [
-        {
-            "key": key,
-            "title": data["title"],
-            "disaster_type": data.get("disaster_type", "Disaster"),
-            "region": data["region"],
-            "description": data["description"],
-            "warehouses_count": len(data["warehouses"]),
-            "villages_count": len(data["villages"]),
-            "demands_count": len(data["demands"]),
+def list_available_scenarios(db: Optional[Session] = None) -> List[Dict[str, Any]]:
+    """Return catalog of all datasets: Original Project Data plus the 5 independent disaster scenarios."""
+    catalog: List[Dict[str, Any]] = []
+
+    orig_counts = (
+        _get_scenario_counts(db, "original")
+        if db is not None
+        else {
+            "warehouses_count": 0,
+            "villages_count": 0,
+            "supplies_count": 0,
+            "inventory_count": 0,
+            "demands_count": 0,
+            "transport_costs_count": 0,
+            "expected_routes_count": 0,
+            "runs_count": 0,
         }
-        for key, data in SCENARIOS_DATA.items()
-    ]
+    )
+    catalog.append(
+        {
+            "key": "original",
+            "title": "Original Project Data",
+            "disaster_type": "Baseline Project",
+            "region": "Assam & Karnataka (Default Dataset)",
+            "description": "Original ReliefOpt project dataset with preserved warehouses, villages, inventory, demands, and transportation cost matrix.",
+            "is_demo": False,
+            "is_seeded": True,
+            **orig_counts,
+        }
+    )
+
+    for key, data in SCENARIOS_DATA.items():
+        if db is not None:
+            counts = _get_scenario_counts(db, key)
+            is_seeded = counts["warehouses_count"] > 0 and counts["villages_count"] > 0
+        else:
+            wh_c = len(data["warehouses"])
+            vil_c = len(data["villages"])
+            counts = {
+                "warehouses_count": wh_c,
+                "villages_count": vil_c,
+                "supplies_count": len(data["supplies"]),
+                "inventory_count": len(data["inventories"]),
+                "demands_count": len(data["demands"]),
+                "transport_costs_count": wh_c * vil_c,
+                "expected_routes_count": wh_c * vil_c,
+                "runs_count": 0,
+            }
+            is_seeded = False
+
+        catalog.append(
+            {
+                "key": key,
+                "title": data["title"],
+                "disaster_type": data.get("disaster_type", "Disaster"),
+                "region": data["region"],
+                "description": data["description"],
+                "is_demo": True,
+                "is_seeded": is_seeded,
+                **counts,
+            }
+        )
+
+    return catalog

@@ -9,9 +9,14 @@ from app.models.demand import VillageDemand
 from app.schemas.supply import ReliefSupplyCreate, ReliefSupplyUpdate
 
 
-def get_supplies(db: Session) -> List[ReliefSupply]:
-    """Retrieve all relief supplies sorted by category and name."""
-    return db.query(ReliefSupply).order_by(ReliefSupply.category.asc(), ReliefSupply.name.asc()).all()
+def get_supplies(db: Session, scenario_id: str = "original") -> List[ReliefSupply]:
+    """Retrieve all relief supplies for a scenario sorted by category and name."""
+    return (
+        db.query(ReliefSupply)
+        .filter(ReliefSupply.scenario_id == scenario_id)
+        .order_by(ReliefSupply.category.asc(), ReliefSupply.name.asc())
+        .all()
+    )
 
 
 def get_supply_by_id(db: Session, supply_id: int) -> Optional[ReliefSupply]:
@@ -19,14 +24,22 @@ def get_supply_by_id(db: Session, supply_id: int) -> Optional[ReliefSupply]:
     return db.query(ReliefSupply).filter(ReliefSupply.id == supply_id).first()
 
 
-def get_supply_by_name(db: Session, name: str) -> Optional[ReliefSupply]:
-    """Retrieve relief supply by name (case-insensitive)."""
-    return db.query(ReliefSupply).filter(func.lower(ReliefSupply.name) == name.strip().lower()).first()
+def get_supply_by_name(db: Session, name: str, scenario_id: str = "original") -> Optional[ReliefSupply]:
+    """Retrieve relief supply by name within a scenario (case-insensitive)."""
+    return (
+        db.query(ReliefSupply)
+        .filter(
+            ReliefSupply.scenario_id == scenario_id,
+            func.lower(ReliefSupply.name) == name.strip().lower(),
+        )
+        .first()
+    )
 
 
-def create_supply(db: Session, data: ReliefSupplyCreate) -> ReliefSupply:
-    """Create a new relief supply type."""
+def create_supply(db: Session, data: ReliefSupplyCreate, scenario_id: str = "original") -> ReliefSupply:
+    """Create a new relief supply type scoped to a scenario."""
     supply = ReliefSupply(
+        scenario_id=scenario_id,
         name=data.name.strip(),
         category=data.category.strip(),
         unit=data.unit.strip(),
