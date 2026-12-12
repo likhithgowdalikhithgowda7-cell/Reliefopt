@@ -1,6 +1,6 @@
 """Application configuration settings for ReliefOpt backend."""
 
-from typing import List
+from typing import List, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,6 +26,22 @@ class Settings(BaseSettings):
     # Server configuration
     HOST: str = "127.0.0.1"
     PORT: int = 8000
+
+    # External Weather & Disaster API configuration
+    OPEN_METEO_API_URL: str = "https://api.open-meteo.com/v1/forecast"
+    NDMA_SACHET_RSS_URL: str = "https://sachet.ndma.gov.in/cap_public_website/rss/rss_india.xml"
+    NDMA_SACHET_CA_BUNDLE: Optional[str] = None
+    NASA_EONET_API_URL: str = "https://eonet.gsfc.nasa.gov/api/v3/events"
+    DISASTER_POLL_INTERVAL_SECONDS: int = 900
+    DISASTER_POLL_ENABLED: bool = True
+    DISASTER_POLL_SCENARIOS: str = "india_real_world"
+    EXTERNAL_API_TIMEOUT_SECONDS: float = 10.0
+
+    @property
+    def disaster_poll_scenario_list(self) -> List[str]:
+        """Return configured target scenario IDs for automatic disaster polling."""
+        items = [s.strip() for s in self.DISASTER_POLL_SCENARIOS.split(",") if s.strip()]
+        return items or ["india_real_world"]
 
     # Cross-Origin Resource Sharing (CORS)
     # Allows React Vite development server (default port 5173) to communicate with FastAPI

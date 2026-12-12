@@ -14,6 +14,10 @@ class WarehouseBase(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0, description="Longitude between -180 and 180")
     contact_info: Optional[str] = Field(None, max_length=150, description="Contact person or telephone")
     is_active: bool = Field(True, description="Active status")
+    operating_organization: Optional[str] = Field(None, max_length=150)
+    source_reference: Optional[str] = Field(None, max_length=255)
+    verification_status: Optional[str] = Field("Verified", max_length=40)
+    data_classification: Optional[str] = Field("Demonstration", max_length=60)
 
     @field_validator("name", "address")
     @classmethod

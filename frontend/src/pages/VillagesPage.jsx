@@ -297,7 +297,19 @@ export default function VillagesPage({ showNotification, onNavigate }) {
                       #{index + 1}
                     </span>
                   </td>
-                  <td><strong>{v.name}</strong></td>
+                  <td>
+                    <strong>{v.name}</strong>
+                    {v.historical_disaster_type && (
+                      <div style={{ fontSize: '0.75rem', color: 'var(--navy-500)', marginTop: '2px' }}>
+                        {v.historical_disaster_type} · {v.disaster_period || 'Historical'} ({v.verification_status || 'Verified'})
+                      </div>
+                    )}
+                    {v.source_reference && (
+                      <div style={{ fontSize: '0.72rem', color: '#2563eb' }} title={v.source_reference}>
+                        {v.data_classification || 'Historically Documented Village'}
+                      </div>
+                    )}
+                  </td>
                   <td>
                     <span>{v.district}, {v.state}</span>
                   </td>

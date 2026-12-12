@@ -138,6 +138,7 @@ class PlanCostComparisonItem(BaseModel):
     status: str
     total_cost: float
     total_allocated: float
+    unit_allocations: Dict[str, float] = Field(default_factory=dict)
     overall_fulfilment_pct: float
     created_at: str
 
@@ -150,6 +151,25 @@ class FilterOption(BaseModel):
     extra: Optional[str] = None
 
 
+class DisasterEventMapPoint(BaseModel):
+    """Disaster intelligence event marker for Leaflet map (valid coordinates only)."""
+
+    id: int
+    event_uid: str
+    disaster_type: str
+    event_title: str
+    state: Optional[str] = None
+    district: Optional[str] = None
+    latitude: float
+    longitude: float
+    severity: Optional[str] = None
+    event_status: str
+    verification_status: str
+    source_name: str
+    source_reference_url: Optional[str] = None
+    reported_at: Optional[str] = None
+
+
 class AnalyticsOverviewResponse(BaseModel):
     """Consolidated payload for Leaflet maps and Plotly analytics dashboard."""
 
@@ -157,6 +177,7 @@ class AnalyticsOverviewResponse(BaseModel):
     warehouses_geo: List[WarehouseMapPoint]
     villages_geo: List[VillageMapPoint]
     distribution_routes: List[DistributionRoutePoint]
+    disaster_events_geo: List[DisasterEventMapPoint] = Field(default_factory=list)
     invalid_coordinates: List[InvalidCoordinateWarning]
 
     # Chart datasets

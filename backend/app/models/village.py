@@ -28,6 +28,15 @@ class AffectedVillage(Base):
     longitude = Column(Float, nullable=False)
     population = Column(Integer, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
+    historical_disaster_type = Column(String(80), nullable=True)
+    disaster_period = Column(String(100), nullable=True)
+    source_reference = Column(String(255), nullable=True)
+    verification_status = Column(
+        String(40), nullable=False, default="Verified", server_default="Verified"
+    )
+    data_classification = Column(
+        String(60), nullable=False, default="Demonstration", server_default="Demonstration"
+    )
 
     created_at = Column(
         DateTime(timezone=True),

@@ -10,11 +10,15 @@ import SuppliesPage from './pages/SuppliesPage';
 import InventoryPage from './pages/InventoryPage';
 import VillagesPage from './pages/VillagesPage';
 import DemandsPage from './pages/DemandsPage';
+import DisasterMonitoringPage from './pages/DisasterMonitoringPage';
+import DisasterIntelligencePage from './pages/DisasterIntelligencePage';
+import EmergencyAlertsPage from './pages/EmergencyAlertsPage';
 import OptimizationPage from './pages/OptimizationPage';
 import AnalyticsMapsPage from './pages/AnalyticsMapsPage';
 import {
   checkBackendHealth,
   optimizationApi,
+  alertsApi,
   setActiveScenarioId as setApiScenarioId,
 } from './services/api';
 import './styles/App.css';
@@ -24,7 +28,7 @@ export default function App() {
   // Navigation state synced with URL hash
   const getInitialTab = () => {
     const hash = window.location.hash.replace('#', '');
-    const validTabs = ['landing', 'dashboard', 'warehouses', 'supplies', 'inventory', 'villages', 'demands', 'optimization', 'analytics_maps'];
+    const validTabs = ['landing', 'dashboard', 'warehouses', 'supplies', 'inventory', 'villages', 'demands', 'monitoring', 'intelligence', 'alerts', 'optimization', 'analytics_maps'];
     return validTabs.includes(hash) ? hash : 'landing';
   };
 
@@ -37,6 +41,10 @@ export default function App() {
   const [activeScenario, setActiveScenario] = useState('original');
   const [scenarios, setScenarios] = useState([]);
   const [switchingScenario, setSwitchingScenario] = useState(false);
+
+  // In-app emergency alert notifications
+  const [alertSummary, setAlertSummary] = useState({ unread_count: 0, active_count: 0 });
+  const [recentAlerts, setRecentAlerts] = useState([]);
 
   // Health check state
   const [status, setStatus] = useState('connecting'); // 'connecting' | 'connected' | 'unavailable'
@@ -52,14 +60,25 @@ export default function App() {
     }
   }, []);
 
+  const refreshAlerts = useCallback(async () => {
+    const [sumRes, listRes] = await Promise.all([
+      alertsApi.getSummary(),
+      alertsApi.list(),
+    ]);
+    if (sumRes.success && sumRes.data) setAlertSummary(sumRes.data);
+    if (listRes.success && Array.isArray(listRes.data)) setRecentAlerts(listRes.data);
+  }, []);
+
   useEffect(() => {
     setApiScenarioId('original');
     refreshScenarios();
-  }, [refreshScenarios]);
+    refreshAlerts();
+  }, [refreshScenarios, refreshAlerts]);
 
   useEffect(() => {
     refreshScenarios();
-  }, [currentTab, refreshScenarios]);
+    refreshAlerts();
+  }, [currentTab, refreshScenarios, refreshAlerts]);
 
   const handleSelectScenario = useCallback(
     async (scenarioKey) => {
@@ -78,6 +97,7 @@ export default function App() {
         setApiScenarioId(scenarioKey);
         setActiveScenario(scenarioKey);
         await refreshScenarios();
+        await refreshAlerts();
         const label =
           scenarioKey === 'original'
             ? 'Original Project Data'
@@ -100,7 +120,7 @@ export default function App() {
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash.replace('#', '');
-      const validTabs = ['landing', 'dashboard', 'warehouses', 'supplies', 'inventory', 'villages', 'demands', 'optimization', 'analytics_maps'];
+      const validTabs = ['landing', 'dashboard', 'warehouses', 'supplies', 'inventory', 'villages', 'demands', 'monitoring', 'intelligence', 'alerts', 'optimization', 'analytics_maps'];
       setCurrentTab(validTabs.includes(hash) ? hash : 'landing');
     };
 
@@ -136,17 +156,30 @@ export default function App() {
         status={status}
         currentTab={currentTab}
         onSelectTab={handleSelectTab}
+        unreadAlertsCount={alertSummary.unread_count || 0}
+        recentAlerts={recentAlerts}
+        onMarkAlertRead={async (id) => {
+          await alertsApi.markRead(id);
+          refreshAlerts();
+        }}
+        onAcknowledgeAlert={async (id) => {
+          await alertsApi.acknowledge(id);
+          refreshAlerts();
+        }}
+        onMarkAllAlertsRead={async () => {
+          await alertsApi.markAllRead();
+          refreshAlerts();
+        }}
       />
 
-      {/* Global Scenario Selector & Counts Bar */}
-      {currentTab !== 'landing' && (
-        <ScenarioBar
-          scenarios={scenarios}
-          activeScenarioId={activeScenario}
-          onSelectScenario={handleSelectScenario}
-          switchingScenario={switchingScenario}
-        />
-      )}
+      {/* Global Scenario Selector & Conditional Summary Counts Bar */}
+      <ScenarioBar
+        scenarios={scenarios}
+        activeScenarioId={activeScenario}
+        onSelectScenario={handleSelectScenario}
+        switchingScenario={switchingScenario}
+        showCounts={['dashboard', 'optimization', 'analytics_maps'].includes(currentTab)}
+      />
 
       {/* Main Page View */}
       <main className="app-main-content">
@@ -200,6 +233,31 @@ export default function App() {
             key={`demands-${activeScenario}`}
             onNavigate={handleSelectTab}
             showNotification={showNotification}
+          />
+        )}
+
+        {currentTab === 'monitoring' && (
+          <DisasterMonitoringPage
+            key={`monitoring-${activeScenario}`}
+            onNavigate={handleSelectTab}
+            showNotification={showNotification}
+            onAlertsUpdated={refreshAlerts}
+          />
+        )}
+
+        {currentTab === 'intelligence' && (
+          <DisasterIntelligencePage
+            key={`intelligence-${activeScenario}`}
+            showNotification={showNotification}
+            onAlertsUpdated={refreshAlerts}
+          />
+        )}
+
+        {currentTab === 'alerts' && (
+          <EmergencyAlertsPage
+            key={`alerts-${activeScenario}`}
+            showNotification={showNotification}
+            onAlertsUpdated={refreshAlerts}
           />
         )}
 

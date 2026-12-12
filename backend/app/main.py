@@ -1,6 +1,8 @@
 """FastAPI application entry point for ReliefOpt."""
 
+import asyncio
 from contextlib import asynccontextmanager
+import os
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -15,6 +17,10 @@ from app.api.dashboard import router as dashboard_router
 from app.api.transport_costs import router as transport_costs_router
 from app.api.optimization import router as optimization_router
 from app.api.analytics import router as analytics_router
+from app.api.disaster_monitoring import router as disaster_monitoring_router
+from app.api.alerts import router as alerts_router
+from app.api.disaster_intelligence import router as disaster_intelligence_router
+from app.services.disaster_scheduler import run_disaster_polling_loop
 
 
 @asynccontextmanager
@@ -23,7 +29,21 @@ async def lifespan(app: FastAPI):
     # Startup: logging initialization
     print(f"[STARTUP] Starting {settings.PROJECT_NAME} (v{settings.VERSION})...")
     print(f"[STARTUP] CORS allowed origins: {settings.cors_origins}")
+
+    stop_event = asyncio.Event()
+    poll_task = None
+    if settings.DISASTER_POLL_ENABLED and not os.environ.get("PYTEST_CURRENT_TEST"):
+        poll_task = asyncio.create_task(run_disaster_polling_loop(stop_event))
+
     yield
+
+    stop_event.set()
+    if poll_task:
+        poll_task.cancel()
+        try:
+            await poll_task
+        except asyncio.CancelledError:
+            pass
     # Shutdown
     print(f"[SHUTDOWN] Shutting down {settings.PROJECT_NAME}...")
 
@@ -64,6 +84,9 @@ def create_application() -> FastAPI:
     app.include_router(transport_costs_router, prefix="/api")
     app.include_router(optimization_router, prefix="/api")
     app.include_router(analytics_router, prefix="/api")
+    app.include_router(disaster_monitoring_router, prefix="/api")
+    app.include_router(alerts_router, prefix="/api")
+    app.include_router(disaster_intelligence_router, prefix="/api")
 
     # Root welcome route
     @app.get("/", tags=["Root"])

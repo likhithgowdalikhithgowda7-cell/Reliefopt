@@ -43,6 +43,10 @@ def create_warehouse(db: Session, data: WarehouseCreate, scenario_id: str = "ori
         longitude=data.longitude,
         contact_info=data.contact_info.strip() if data.contact_info else None,
         is_active=data.is_active,
+        operating_organization=data.operating_organization.strip() if data.operating_organization else None,
+        source_reference=data.source_reference.strip() if data.source_reference else None,
+        verification_status=data.verification_status or "Verified",
+        data_classification=data.data_classification or "Demonstration",
     )
     db.add(warehouse)
     db.commit()

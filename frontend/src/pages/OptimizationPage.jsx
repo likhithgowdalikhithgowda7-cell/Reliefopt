@@ -75,7 +75,13 @@ export default function OptimizationPage({
 
   // Scenario simulation state
   const [scenarioModalOpen, setScenarioModalOpen] = useState(false);
-  const [scenarioForm, setScenarioForm] = useState({ name: 'Emergency Surge Scenario', extraStock: '50' });
+  const [scenarioForm, setScenarioForm] = useState({
+    name: 'Emergency Surge Scenario',
+    demandIncreasePct: '25',
+    inventoryReductionPct: '20',
+    transportCostIncreasePct: '0',
+    urgencyEscalation: 'None',
+  });
 
   // Disaster Scenario Seeding State
   const [sampleDisasterModalOpen, setSampleDisasterModalOpen] = useState(false);
@@ -478,9 +484,13 @@ export default function OptimizationPage({
     setIsHistoricalView(false);
     setIsSolving(true);
 
-    // Build temporary override if warehouses exist
+    // Build hypothetical simulation payload without altering database records
     const simPayload = {
       scenario_name: scenarioForm.name || 'What-If Simulation',
+      demand_increase_pct: Number(scenarioForm.demandIncreasePct || 0),
+      inventory_reduction_pct: Number(scenarioForm.inventoryReductionPct || 0),
+      transport_cost_increase_pct: Number(scenarioForm.transportCostIncreasePct || 0),
+      urgency_escalation: scenarioForm.urgencyEscalation || 'None',
       inventory_overrides: [],
     };
 
@@ -606,7 +616,7 @@ export default function OptimizationPage({
               <div className="metric-card">
                 <span className="metric-label"><Boxes size={14} /> {isHistoricalView ? 'Live Available Stock' : 'Available Stock'}</span>
                 <span className="metric-value">{overview.total_available_inventory}</span>
-                <span className="metric-subtext">Verified warehouse units</span>
+                <span className="metric-subtext">Available configured stock (demo data)</span>
               </div>
               <div className="metric-card">
                 <span className="metric-label"><MapPin size={14} /> {isHistoricalView ? 'Live Recorded Demand' : 'Total Demand'}</span>
@@ -632,6 +642,17 @@ export default function OptimizationPage({
                 </span>
                 <span className="metric-subtext">
                   {overview.missing_costs_count > 0 ? `${overview.missing_costs_count} missing routes` : 'Complete matrix'}
+                </span>
+              </div>
+              <div className="metric-card">
+                <span className="metric-label"><ShieldCheck size={14} color="#d97706" /> Disaster Risk Priority</span>
+                <span className="metric-value" style={{ color: (overview.active_alerts_count || 0) > 0 ? '#dc2626' : '#16a34a' }}>
+                  {overview.active_alerts_count || 0}
+                </span>
+                <span className="metric-subtext">
+                  {(overview.active_alerts_count || 0) > 0
+                    ? `Active risk alerts (${overview.alert_affected_villages_count || 0} villages)`
+                    : 'No active risk alerts'}
                 </span>
               </div>
             </div>
@@ -848,6 +869,256 @@ export default function OptimizationPage({
                   </div>
                 </div>
 
+                {/* What-If Simulation Comparison Section */}
+                {currentPlan.simulation_comparison && (() => {
+                  const simComp = currentPlan.simulation_comparison;
+                  const base = simComp.baseline_summary;
+                  const sim = simComp.simulated_summary;
+                  const params = simComp.simulation_parameters || {};
+
+                  const renderDelta = (diff, { lowerIsBetter = false, suffix = '', decimals = 0 } = {}) => {
+                    if (Math.abs(diff) < 1e-6) {
+                      return <span style={{ color: 'var(--navy-500)', fontSize: '0.82rem' }}>No change</span>;
+                    }
+                    const improved = lowerIsBetter ? diff < 0 : diff > 0;
+                    const color = improved ? '#16a34a' : '#dc2626';
+                    const sign = diff > 0 ? '+' : '';
+                    const formatted = decimals > 0 ? diff.toFixed(decimals) : Math.round(diff).toLocaleString();
+                    return (
+                      <span style={{ color, fontWeight: 700, fontSize: '0.84rem' }}>
+                        {sign}{formatted}{suffix} ({improved ? 'Improved' : 'Worsened'})
+                      </span>
+                    );
+                  };
+
+                  const summaryRows = [
+                    {
+                      label: 'Total Demand',
+                      orig: base.total_requested.toLocaleString(),
+                      sim: sim.total_requested.toLocaleString(),
+                      delta: renderDelta(sim.total_requested - base.total_requested, { lowerIsBetter: true }),
+                    },
+                    {
+                      label: 'Available Stock',
+                      orig: base.total_available_stock.toLocaleString(),
+                      sim: sim.total_available_stock.toLocaleString(),
+                      delta: renderDelta(sim.total_available_stock - base.total_available_stock),
+                    },
+                    {
+                      label: 'Allocated Quantity',
+                      orig: base.total_allocated.toLocaleString(),
+                      sim: sim.total_allocated.toLocaleString(),
+                      delta: renderDelta(sim.total_allocated - base.total_allocated),
+                    },
+                    {
+                      label: 'Unmet Demand',
+                      orig: base.total_unmet.toLocaleString(),
+                      sim: sim.total_unmet.toLocaleString(),
+                      delta: renderDelta(sim.total_unmet - base.total_unmet, { lowerIsBetter: true }),
+                    },
+                    {
+                      label: 'Overall Fulfilment %',
+                      orig: `${base.overall_fulfilment_pct}%`,
+                      sim: `${sim.overall_fulfilment_pct}%`,
+                      delta: renderDelta(sim.overall_fulfilment_pct - base.overall_fulfilment_pct, { suffix: '%', decimals: 2 }),
+                    },
+                    {
+                      label: 'Critical Demand Fulfilment %',
+                      orig: `${base.critical_fulfilment_pct}%`,
+                      sim: `${sim.critical_fulfilment_pct}%`,
+                      delta: renderDelta(sim.critical_fulfilment_pct - base.critical_fulfilment_pct, { suffix: '%', decimals: 2 }),
+                    },
+                    {
+                      label: 'Transportation Cost (₹)',
+                      orig: `₹${base.total_transport_cost.toLocaleString()}`,
+                      sim: `₹${sim.total_transport_cost.toLocaleString()}`,
+                      delta: renderDelta(sim.total_transport_cost - base.total_transport_cost, { lowerIsBetter: true, decimals: 2 }),
+                    },
+                    {
+                      label: 'Fairness (Gini Index / Disparity Gap)',
+                      orig: `${base.gini_coefficient} / ${base.disparity_gap_pct}%`,
+                      sim: `${sim.gini_coefficient} / ${sim.disparity_gap_pct}%`,
+                      delta: renderDelta(sim.gini_coefficient - base.gini_coefficient, { lowerIsBetter: true, decimals: 4 }),
+                    },
+                  ];
+
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginBottom: '24px' }}>
+                      <div className="card" style={{ padding: '20px', borderLeft: '4px solid #f59e0b' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
+                          <div>
+                            <h3 style={{ margin: 0, fontSize: '1.08rem', color: 'var(--navy-900)' }}>
+                              What-If Simulation Comparison: Original Baseline vs Simulated
+                            </h3>
+                            <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: '#92400e', fontWeight: 600 }}>
+                              WHAT-IF SIMULATION: All changes are hypothetical. Actual warehouse inventory, village demand and database records remain unchanged.
+                            </p>
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <span className="badge" style={{ background: '#fef3c7', color: '#92400e' }}>
+                              Demand: +{params.demand_increase_pct ?? 0}%
+                            </span>
+                            <span className="badge" style={{ background: '#fee2e2', color: '#991b1b' }}>
+                              Inventory: -{params.inventory_reduction_pct ?? 0}%
+                            </span>
+                            <span className="badge" style={{ background: '#e0e7ff', color: '#3730a3' }}>
+                              Transport Cost: +{params.transport_cost_increase_pct ?? 0}%
+                            </span>
+                            <span className="badge" style={{ background: '#f3e8ff', color: '#6b21a8' }}>
+                              Escalation: {params.urgency_escalation || 'None'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="table-responsive table-responsive-wrapper">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Metric</th>
+                                <th>Original Baseline</th>
+                                <th>Simulated Result</th>
+                                <th>Impact (Simulated vs Original)</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {summaryRows.map((row) => (
+                                <tr key={row.label}>
+                                  <td><strong>{row.label}</strong></td>
+                                  <td>{row.orig}</td>
+                                  <td><strong>{row.sim}</strong></td>
+                                  <td>{row.delta}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* Supply Unit Breakdown (avoids mixing Litres, Kits, Packs) */}
+                      {simComp.unit_breakdowns && simComp.unit_breakdowns.length > 0 && (
+                        <div className="card" style={{ padding: '20px' }}>
+                          <h4 style={{ margin: '0 0 10px', fontSize: '1rem', color: 'var(--navy-900)' }}>
+                            Supply Unit Breakdown (Simulated vs Original by Unit)
+                          </h4>
+                          <div className="table-responsive table-responsive-wrapper">
+                            <table className="data-table">
+                              <thead>
+                                <tr>
+                                  <th>Supply Unit</th>
+                                  <th>Original Demand</th>
+                                  <th>Simulated Demand</th>
+                                  <th>Original Stock</th>
+                                  <th>Simulated Stock</th>
+                                  <th>Simulated Allocated</th>
+                                  <th>Simulated Unmet</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {simComp.unit_breakdowns.map((u) => (
+                                  <tr key={u.supply_unit}>
+                                    <td><strong>{u.supply_unit}</strong></td>
+                                    <td>{u.original_demand.toLocaleString()} {u.supply_unit}</td>
+                                    <td>{u.simulated_demand.toLocaleString()} {u.supply_unit}</td>
+                                    <td>{u.original_stock.toLocaleString()} {u.supply_unit}</td>
+                                    <td>{u.simulated_stock.toLocaleString()} {u.supply_unit}</td>
+                                    <td style={{ color: '#16a34a', fontWeight: 600 }}>{u.simulated_allocated.toLocaleString()} {u.supply_unit}</td>
+                                    <td style={{ color: u.simulated_unmet > 0 ? '#dc2626' : '#16a34a', fontWeight: 600 }}>{u.simulated_unmet.toLocaleString()} {u.supply_unit}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Village-Level Comparison */}
+                      {simComp.village_comparisons && simComp.village_comparisons.length > 0 && (
+                        <div className="card" style={{ padding: '20px' }}>
+                          <h4 style={{ margin: '0 0 10px', fontSize: '1rem', color: 'var(--navy-900)' }}>
+                            Village-Level What-If Comparison
+                          </h4>
+                          <div className="table-responsive table-responsive-wrapper">
+                            <table className="data-table">
+                              <thead>
+                                <tr>
+                                  <th>Village</th>
+                                  <th>Original Demand</th>
+                                  <th>Simulated Demand</th>
+                                  <th>Original Allocated</th>
+                                  <th>Simulated Allocated</th>
+                                  <th>Unmet Demand</th>
+                                  <th>Fulfilment %</th>
+                                  <th>Original Urgency</th>
+                                  <th>Final Simulated Urgency</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {simComp.village_comparisons.map((v) => (
+                                  <tr key={v.village_id || v.village_name} className={v.has_unmet_critical ? 'row-critical' : ''}>
+                                    <td>
+                                      <strong>{v.village_name}</strong>
+                                      {v.has_unmet_critical && (
+                                        <span className="badge" style={{ marginLeft: '6px', background: '#fee2e2', color: '#991b1b', fontSize: '0.72rem' }}>
+                                          Unmet Critical
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td>{v.original_demand.toLocaleString()}</td>
+                                    <td>{v.simulated_demand.toLocaleString()}</td>
+                                    <td>{v.original_allocated.toLocaleString()}</td>
+                                    <td><strong>{v.simulated_allocated.toLocaleString()}</strong></td>
+                                    <td style={{ color: v.unmet_demand > 0 ? '#dc2626' : '#16a34a', fontWeight: 600 }}>
+                                      {v.unmet_demand.toLocaleString()}
+                                    </td>
+                                    <td><strong>{v.fulfilment_pct}%</strong></td>
+                                    <td>{v.original_urgency}</td>
+                                    <td><strong>{v.simulated_urgency}</strong></td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Warehouse-Level Comparison */}
+                      {simComp.warehouse_comparisons && simComp.warehouse_comparisons.length > 0 && (
+                        <div className="card" style={{ padding: '20px' }}>
+                          <h4 style={{ margin: '0 0 10px', fontSize: '1rem', color: 'var(--navy-900)' }}>
+                            Warehouse-Level What-If Comparison (Hypothetical Stock)
+                          </h4>
+                          <div className="table-responsive table-responsive-wrapper">
+                            <table className="data-table">
+                              <thead>
+                                <tr>
+                                  <th>Warehouse</th>
+                                  <th>Supply Type</th>
+                                  <th>Original Stock</th>
+                                  <th>Simulated Available Stock</th>
+                                  <th>Simulated Dispatched</th>
+                                  <th>Remaining Simulated Stock</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {simComp.warehouse_comparisons.map((w, idx) => (
+                                  <tr key={`${w.warehouse_id}-${w.supply_id}-${idx}`}>
+                                    <td><strong>{w.warehouse_name}</strong></td>
+                                    <td>{w.supply_name} ({w.supply_unit})</td>
+                                    <td>{w.original_stock.toLocaleString()} {w.supply_unit}</td>
+                                    <td>{w.simulated_stock.toLocaleString()} {w.supply_unit}</td>
+                                    <td style={{ color: '#2563eb', fontWeight: 600 }}>{w.simulated_dispatched.toLocaleString()} {w.supply_unit}</td>
+                                    <td>{w.remaining_simulated_stock.toLocaleString()} {w.supply_unit}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* Fairness & Urgency Equity Breakdown */}
                 {currentPlan.fairness && (
                   <div className="card" style={{ marginBottom: '24px', padding: '20px' }}>
@@ -1055,6 +1326,80 @@ export default function OptimizationPage({
                   )}
                 </div>
 
+                {/* Disaster Risk Priority & Alert Adjustment Summary */}
+                {currentPlan.village_priority_summary && currentPlan.village_priority_summary.length > 0 && (
+                  <div className="card" style={{ marginBottom: '24px' }}>
+                    <div className="table-header-bar" style={{ padding: '16px 20px', borderBottom: '1px solid var(--slate-200)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <AlertTriangle size={17} color="#d97706" />
+                        <h3 style={{ fontSize: '1.05rem', fontWeight: '700', color: 'var(--navy-900)', margin: 0 }}>
+                          Disaster Risk Priority &amp; Alert Adjustment Breakdown
+                        </h3>
+                      </div>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#475569' }}>
+                        {currentPlan.active_alerts_used_count || 0} Active Alert(s) Evaluated · {currentPlan.priority_adjusted_villages_count || 0} Village(s) Elevated
+                      </span>
+                    </div>
+
+                    <div style={{ padding: '10px 20px', background: '#fffbeb', borderBottom: '1px solid #fde68a', fontSize: '0.8rem', color: '#92400e' }}>
+                      <strong>Priority Rule:</strong> Final Optimization Priority = <code>max(Existing Demand Urgency, Active Risk Alert Severity)</code>. System-generated risk alerts are not official government warnings and never alter recorded demand quantities.
+                    </div>
+
+                    <div className="table-responsive table-responsive-wrapper">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Affected Village</th>
+                            <th>Existing Demand Urgency</th>
+                            <th>Active Risk Alert</th>
+                            <th>Final Optimization Priority</th>
+                            <th>Priority Adjustment Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {currentPlan.village_priority_summary.map((vp) => (
+                            <tr key={vp.village_id} className={vp.priority_adjusted ? 'row-critical' : ''}>
+                              <td>
+                                <strong>{vp.village_name}</strong>
+                                {vp.village_district && (
+                                  <div style={{ fontSize: '0.78rem', color: 'var(--navy-500)' }}>{vp.village_district}</div>
+                                )}
+                              </td>
+                              <td>
+                                <span className={`urgency-pill ${vp.highest_demand_urgency.toLowerCase()}`}>
+                                  {vp.highest_demand_urgency}
+                                </span>
+                              </td>
+                              <td>
+                                {vp.active_alert_severity ? (
+                                  <span style={{ fontWeight: 700, fontSize: '0.84rem', color: '#b91c1c' }}>
+                                    {vp.active_alert_severity} ({(vp.active_alert_types || []).join(', ')})
+                                  </span>
+                                ) : (
+                                  <span style={{ fontSize: '0.82rem', color: '#64748b' }}>None</span>
+                                )}
+                              </td>
+                              <td>
+                                <span className={`urgency-pill ${vp.final_priority.toLowerCase()}`}>
+                                  {vp.final_priority}
+                                </span>
+                                {vp.priority_adjusted && (
+                                  <span style={{ marginLeft: '6px', fontSize: '0.72rem', fontWeight: 700, color: '#b91c1c' }}>
+                                    (Elevated)
+                                  </span>
+                                )}
+                              </td>
+                              <td style={{ fontSize: '0.82rem', color: '#334155' }}>
+                                {vp.adjustment_reason}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
                 {/* Village Demand Fulfilment Table */}
                 <div className="card" style={{ marginBottom: '24px' }}>
                   <div className="table-header-bar" style={{ padding: '16px 20px', borderBottom: '1px solid var(--slate-200)' }}>
@@ -1072,7 +1417,8 @@ export default function OptimizationPage({
                         <tr>
                           <th>Village & District</th>
                           <th>Supply Requested</th>
-                          <th>Urgency</th>
+                          <th>Demand Urgency</th>
+                          <th>Final Priority</th>
                           <th>Required</th>
                           <th>Allocated</th>
                           <th>Unmet Demand</th>
@@ -1093,6 +1439,16 @@ export default function OptimizationPage({
                               <span className={`urgency-pill ${dem.urgency_level.toLowerCase()}`}>
                                 {dem.urgency_level}
                               </span>
+                            </td>
+                            <td>
+                              <span className={`urgency-pill ${(dem.effective_priority || dem.urgency_level).toLowerCase()}`}>
+                                {dem.effective_priority || dem.urgency_level}
+                              </span>
+                              {dem.priority_adjusted && (
+                                <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#b91c1c', marginTop: '2px' }}>
+                                  Alert Elevated
+                                </div>
+                              )}
                             </td>
                             <td>{dem.required_quantity} {dem.supply_unit}</td>
                             <td style={{ color: '#16a34a', fontWeight: '600' }}>{dem.allocated_quantity} {dem.supply_unit}</td>
@@ -1640,85 +1996,192 @@ export default function OptimizationPage({
                   handleRunOptimization();
                 }}
               />
-            ) : (
-              <div className="card">
-                <div className="table-responsive table-responsive-wrapper">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Run ID / Label</th>
-                        <th>Type</th>
-                        <th>Date & Time</th>
-                        <th>Status</th>
-                        <th>Allocated / Requested</th>
-                        <th>Unmet</th>
-                        <th>Cost</th>
-                        <th>Fulfilment %</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {runsList.map((run) => (
-                        <tr key={run.id}>
-                          <td>
-                            <strong>{run.scenario_name || run.run_id}</strong>
-                            {run.scenario_name && (
-                              <div style={{ fontSize: '0.78rem', color: 'var(--navy-500)' }}>{run.run_id}</div>
-                            )}
-                          </td>
-                          <td>
-                            {run.is_scenario ? (
-                              <span className="badge" style={{ background: '#fef3c7', color: '#92400e' }}>What-If</span>
-                            ) : (
-                              <span className="badge" style={{ background: '#dbeafe', color: '#1e40af' }}>Baseline</span>
-                            )}
-                          </td>
-                          <td style={{ fontSize: '0.82rem', color: 'var(--navy-600)' }}>
-                            {new Date(run.created_at).toLocaleString()}
-                          </td>
-                          <td>
-                            <span className="badge" style={{ background: run.status === 'OPTIMAL' ? '#dcfce7' : '#fee2e2', color: run.status === 'OPTIMAL' ? '#166534' : '#991b1b' }}>
-                              {run.status}
-                            </span>
-                          </td>
-                          <td>
-                            <strong>{run.total_allocated}</strong> / {run.total_requested}
-                          </td>
-                          <td style={{ color: run.total_unmet > 0 ? '#dc2626' : 'inherit' }}>
-                            {run.total_unmet}
-                          </td>
-                          <td>₹{run.total_transport_cost.toFixed(2)}</td>
-                          <td>
-                            <strong>{run.overall_fulfilment_pct}%</strong>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', gap: '6px' }}>
-                              <button
-                                onClick={() => handleInspectRun(run.run_id)}
-                                className="btn btn-secondary"
-                                style={{ padding: '4px 8px', fontSize: '0.78rem' }}
-                                title="Inspect this plan in Allocation Engine"
-                              >
-                                <Eye size={12} />
-                                <span>Inspect</span>
-                              </button>
-                              <button
-                                onClick={() => handleDeleteRun(run.run_id)}
-                                className="btn btn-danger"
-                                style={{ padding: '4px 8px', fontSize: '0.78rem' }}
-                                title="Delete historical run"
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+            ) : (() => {
+              const baselineRuns = runsList.filter((r) => !r.is_scenario);
+              const simulationRuns = runsList.filter((r) => r.is_scenario);
+
+              const formatSimParams = (run) => {
+                const p = run.simulation_parameters;
+                if (!p) return 'Custom Overrides';
+                return `Demand +${p.demand_increase_pct ?? 0}%, Stock -${p.inventory_reduction_pct ?? 0}%, Cost +${p.transport_cost_increase_pct ?? 0}%, Escalation: ${p.urgency_escalation || 'None'}`;
+              };
+
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                  {/* Separate What-If Simulation History */}
+                  <div className="card" style={{ padding: '18px' }}>
+                    <div style={{ marginBottom: '12px' }}>
+                      <h4 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--navy-900)' }}>
+                        What-If Simulation History ({simulationRuns.length})
+                      </h4>
+                      <span style={{ fontSize: '0.82rem', color: 'var(--navy-600)' }}>
+                        Hypothetical stress-test runs kept separate from actual baseline plans and database inventory.
+                      </span>
+                    </div>
+                    {simulationRuns.length === 0 ? (
+                      <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--navy-500)' }}>
+                        No What-If simulations executed yet for this scenario.
+                      </p>
+                    ) : (
+                      <div className="table-responsive table-responsive-wrapper">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Scenario Name</th>
+                              <th>Simulation Parameters</th>
+                              <th>Execution Date</th>
+                              <th>Solver Status</th>
+                              <th>Total Demand</th>
+                              <th>Allocated</th>
+                              <th>Unmet</th>
+                              <th>Fulfilment %</th>
+                              <th>Transport Cost</th>
+                              <th>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {simulationRuns.map((run) => (
+                              <tr key={run.id}>
+                                <td>
+                                  <strong>{run.scenario_name || run.run_id}</strong>
+                                  <div style={{ fontSize: '0.76rem', color: 'var(--navy-500)' }}>{run.run_id}</div>
+                                </td>
+                                <td style={{ fontSize: '0.8rem', color: 'var(--navy-700)', maxWidth: '240px' }}>
+                                  {formatSimParams(run)}
+                                </td>
+                                <td style={{ fontSize: '0.82rem', color: 'var(--navy-600)' }}>
+                                  {new Date(run.created_at).toLocaleString()}
+                                </td>
+                                <td>
+                                  <span className="badge" style={{ background: run.status === 'OPTIMAL' ? '#dcfce7' : '#fee2e2', color: run.status === 'OPTIMAL' ? '#166534' : '#991b1b' }}>
+                                    {run.status}
+                                  </span>
+                                </td>
+                                <td>{run.total_requested}</td>
+                                <td><strong>{run.total_allocated}</strong></td>
+                                <td style={{ color: run.total_unmet > 0 ? '#dc2626' : 'inherit' }}>{run.total_unmet}</td>
+                                <td><strong>{run.overall_fulfilment_pct}%</strong></td>
+                                <td>₹{run.total_transport_cost.toFixed(2)}</td>
+                                <td>
+                                  <div style={{ display: 'flex', gap: '6px' }}>
+                                    <button
+                                      onClick={() => handleInspectRun(run.run_id)}
+                                      className="btn btn-secondary"
+                                      style={{ padding: '4px 8px', fontSize: '0.78rem' }}
+                                      title="Inspect this simulation comparison"
+                                    >
+                                      <Eye size={12} />
+                                      <span>Inspect</span>
+                                    </button>
+                                    <button
+                                      onClick={() => handleDeleteRun(run.run_id)}
+                                      className="btn btn-danger"
+                                      style={{ padding: '4px 8px', fontSize: '0.78rem' }}
+                                      title="Delete simulation run"
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Baseline Optimization Plans */}
+                  <div className="card" style={{ padding: '18px' }}>
+                    <div style={{ marginBottom: '12px' }}>
+                      <h4 style={{ margin: 0, fontSize: '1.05rem', color: 'var(--navy-900)' }}>
+                        Baseline Optimization Plans ({baselineRuns.length})
+                      </h4>
+                      <span style={{ fontSize: '0.82rem', color: 'var(--navy-600)' }}>
+                        Actual persisted optimization plans calculated from live scenario database records.
+                      </span>
+                    </div>
+                    {baselineRuns.length === 0 ? (
+                      <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--navy-500)' }}>
+                        No baseline optimization plans recorded yet.
+                      </p>
+                    ) : (
+                      <div className="table-responsive table-responsive-wrapper">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Run ID / Label</th>
+                              <th>Type</th>
+                              <th>Date & Time</th>
+                              <th>Status</th>
+                              <th>Allocated / Requested</th>
+                              <th>Unmet</th>
+                              <th>Cost</th>
+                              <th>Fulfilment %</th>
+                              <th>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {baselineRuns.map((run) => (
+                              <tr key={run.id}>
+                                <td>
+                                  <strong>{run.scenario_name || run.run_id}</strong>
+                                  {run.scenario_name && (
+                                    <div style={{ fontSize: '0.78rem', color: 'var(--navy-500)' }}>{run.run_id}</div>
+                                  )}
+                                </td>
+                                <td>
+                                  <span className="badge" style={{ background: '#dbeafe', color: '#1e40af' }}>Baseline</span>
+                                </td>
+                                <td style={{ fontSize: '0.82rem', color: 'var(--navy-600)' }}>
+                                  {new Date(run.created_at).toLocaleString()}
+                                </td>
+                                <td>
+                                  <span className="badge" style={{ background: run.status === 'OPTIMAL' ? '#dcfce7' : '#fee2e2', color: run.status === 'OPTIMAL' ? '#166534' : '#991b1b' }}>
+                                    {run.status}
+                                  </span>
+                                </td>
+                                <td>
+                                  <strong>{run.total_allocated}</strong> / {run.total_requested}
+                                </td>
+                                <td style={{ color: run.total_unmet > 0 ? '#dc2626' : 'inherit' }}>
+                                  {run.total_unmet}
+                                </td>
+                                <td>₹{run.total_transport_cost.toFixed(2)}</td>
+                                <td>
+                                  <strong>{run.overall_fulfilment_pct}%</strong>
+                                </td>
+                                <td>
+                                  <div style={{ display: 'flex', gap: '6px' }}>
+                                    <button
+                                      onClick={() => handleInspectRun(run.run_id)}
+                                      className="btn btn-secondary"
+                                      style={{ padding: '4px 8px', fontSize: '0.78rem' }}
+                                      title="Inspect this plan in Allocation Engine"
+                                    >
+                                      <Eye size={12} />
+                                      <span>Inspect</span>
+                                    </button>
+                                    <button
+                                      onClick={() => handleDeleteRun(run.run_id)}
+                                      className="btn btn-danger"
+                                      style={{ padding: '4px 8px', fontSize: '0.78rem' }}
+                                      title="Delete historical run"
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
 
@@ -1805,20 +2268,111 @@ export default function OptimizationPage({
           title="Simulate What-If Scenario"
         >
           <form onSubmit={handleRunSimulation} className="modal-form">
-            <p style={{ fontSize: '0.88rem', color: 'var(--navy-600)', marginBottom: '16px' }}>
-              Simulate an allocation scenario with hypothetical supply surge or increased demand. 
-              <strong> Real database warehouse inventory is strictly protected and will not be altered.</strong>
-            </p>
+            <div
+              style={{
+                background: '#fef3c7',
+                border: '1px solid #f59e0b',
+                color: '#92400e',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                fontSize: '0.84rem',
+                fontWeight: 600,
+                marginBottom: '16px',
+              }}
+            >
+              WHAT-IF SIMULATION: All changes are hypothetical. Actual warehouse inventory, village demand and database records remain unchanged.
+            </div>
 
             <div className="form-group">
-              <label className="form-label">Scenario Name *</label>
+              <label className="form-label" htmlFor="whatif-scenario-name">Scenario Name *</label>
               <input
+                id="whatif-scenario-name"
                 type="text"
                 className="form-control"
                 value={scenarioForm.name}
                 onChange={(e) => setScenarioForm({ ...scenarioForm, name: e.target.value })}
+                placeholder="e.g. Severe Monsoon Surge"
                 required
               />
+              <small style={{ color: 'var(--navy-500)', fontSize: '0.78rem' }}>
+                Descriptive label stored in What-If Simulation History for later comparison.
+              </small>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="whatif-demand-pct">Increase Village Demand (%)</label>
+              <select
+                id="whatif-demand-pct"
+                className="form-control"
+                value={scenarioForm.demandIncreasePct}
+                onChange={(e) => setScenarioForm({ ...scenarioForm, demandIncreasePct: e.target.value })}
+              >
+                <option value="0">0% (Baseline)</option>
+                <option value="10">+10%</option>
+                <option value="25">+25%</option>
+                <option value="50">+50%</option>
+                <option value="75">+75%</option>
+                <option value="100">+100% (Double Demand)</option>
+              </select>
+              <small style={{ color: 'var(--navy-500)', fontSize: '0.78rem' }}>
+                Models sudden escalation in affected population or supply requirements across villages.
+              </small>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="whatif-inventory-pct">Reduce Warehouse Inventory (%)</label>
+              <select
+                id="whatif-inventory-pct"
+                className="form-control"
+                value={scenarioForm.inventoryReductionPct}
+                onChange={(e) => setScenarioForm({ ...scenarioForm, inventoryReductionPct: e.target.value })}
+              >
+                <option value="0">0% (Baseline)</option>
+                <option value="10">-10%</option>
+                <option value="20">-20%</option>
+                <option value="30">-30%</option>
+                <option value="40">-40%</option>
+                <option value="50">-50% (Half Stock)</option>
+              </select>
+              <small style={{ color: 'var(--navy-500)', fontSize: '0.78rem' }}>
+                Tests supply resilience if warehouse stock is damaged, delayed, or depleted.
+              </small>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="whatif-cost-pct">Increase Transportation Cost (%)</label>
+              <select
+                id="whatif-cost-pct"
+                className="form-control"
+                value={scenarioForm.transportCostIncreasePct}
+                onChange={(e) => setScenarioForm({ ...scenarioForm, transportCostIncreasePct: e.target.value })}
+              >
+                <option value="0">0% (Baseline)</option>
+                <option value="10">+10%</option>
+                <option value="20">+20%</option>
+                <option value="30">+30%</option>
+                <option value="50">+50%</option>
+              </select>
+              <small style={{ color: 'var(--navy-500)', fontSize: '0.78rem' }}>
+                Simulates fuel surcharges, road detours, or emergency transport rate spikes.
+              </small>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="whatif-urgency-esc">Urgency Escalation</label>
+              <select
+                id="whatif-urgency-esc"
+                className="form-control"
+                value={scenarioForm.urgencyEscalation}
+                onChange={(e) => setScenarioForm({ ...scenarioForm, urgencyEscalation: e.target.value })}
+              >
+                <option value="None">None (Keep Current Urgency)</option>
+                <option value="Medium to High">Medium to High</option>
+                <option value="High to Critical">High to Critical</option>
+              </select>
+              <small style={{ color: 'var(--navy-500)', fontSize: '0.78rem' }}>
+                Elevates demand priority tiers to test how the solver protects critical communities under pressure.
+              </small>
             </div>
 
             <div className="modal-actions" style={{ marginTop: '20px' }}>

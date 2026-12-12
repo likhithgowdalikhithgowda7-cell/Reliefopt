@@ -19,6 +19,8 @@ class OptimizationOverviewResponse(BaseModel):
     missing_costs_count: int
     is_ready_to_solve: bool
     readiness_notes: List[str]
+    active_alerts_count: int = 0
+    alert_affected_villages_count: int = 0
 
 
 class AllocationDetail(BaseModel):
@@ -51,6 +53,24 @@ class DemandFulfilmentDetail(BaseModel):
     unmet_quantity: float
     urgency_level: str
     fulfilment_pct: float
+    active_alert_severity: Optional[str] = None
+    effective_priority: Optional[str] = None
+    priority_adjusted: bool = False
+    priority_reason: Optional[str] = None
+
+
+class VillagePriorityExplanation(BaseModel):
+    """Per-village comparison of demand urgency, active risk alert, and final priority."""
+
+    village_id: int
+    village_name: str
+    village_district: Optional[str] = None
+    highest_demand_urgency: str
+    active_alert_severity: Optional[str] = None
+    active_alert_types: List[str] = Field(default_factory=list)
+    final_priority: str
+    priority_adjusted: bool = False
+    adjustment_reason: str
 
 
 class WarehouseStockUsageDetail(BaseModel):
@@ -108,6 +128,75 @@ class FairnessMetrics(BaseModel):
     urgency_breakdown: Dict[str, UrgencyTierMetric]
 
 
+class SimulationMetricsSnapshot(BaseModel):
+    """Aggregate metrics snapshot for baseline vs simulated comparison."""
+
+    total_requested: float
+    total_available_stock: float
+    total_allocated: float
+    total_unmet: float
+    overall_fulfilment_pct: float
+    critical_fulfilment_pct: float
+    total_transport_cost: float
+    average_fulfilment_pct: float
+    gini_coefficient: float
+    disparity_gap_pct: float
+
+
+class SimulationVillageComparison(BaseModel):
+    """Village-level baseline vs simulated comparison."""
+
+    village_id: Optional[int]
+    village_name: str
+    village_district: Optional[str] = None
+    original_demand: float
+    simulated_demand: float
+    original_allocated: float
+    simulated_allocated: float
+    unmet_demand: float
+    fulfilment_pct: float
+    original_urgency: str
+    simulated_urgency: str
+    has_unmet_critical: bool = False
+
+
+class SimulationWarehouseComparison(BaseModel):
+    """Warehouse-level baseline vs simulated stock & dispatch comparison."""
+
+    warehouse_id: Optional[int]
+    warehouse_name: str
+    supply_id: Optional[int]
+    supply_name: str
+    supply_unit: str
+    original_stock: float
+    simulated_stock: float
+    simulated_dispatched: float
+    remaining_simulated_stock: float
+
+
+class SimulationUnitBreakdown(BaseModel):
+    """Per-unit totals so unlike units (Litres, Kits, Packs) are not combined misleadingly."""
+
+    supply_unit: str
+    original_demand: float
+    simulated_demand: float
+    original_stock: float
+    simulated_stock: float
+    simulated_allocated: float
+    simulated_unmet: float
+
+
+class SimulationComparisonData(BaseModel):
+    """Complete Original vs Simulated comparison payload."""
+
+    simulation_parameters: Dict[str, Any] = Field(default_factory=dict)
+    baseline_summary: SimulationMetricsSnapshot
+    simulated_summary: SimulationMetricsSnapshot
+    village_comparisons: List[SimulationVillageComparison] = Field(default_factory=list)
+    warehouse_comparisons: List[SimulationWarehouseComparison] = Field(default_factory=list)
+    unit_breakdowns: List[SimulationUnitBreakdown] = Field(default_factory=list)
+
+
 class OptimizationSolveResponse(BaseModel):
     """Full optimization result plan returned by OR-Tools solver."""
 
@@ -137,6 +226,10 @@ class OptimizationSolveResponse(BaseModel):
     demand_fulfilment: List[DemandFulfilmentDetail]
     stock_usage: List[WarehouseStockUsageDetail]
     fairness: FairnessMetrics
+    active_alerts_used_count: int = 0
+    priority_adjusted_villages_count: int = 0
+    village_priority_summary: List[VillagePriorityExplanation] = Field(default_factory=list)
+    simulation_comparison: Optional[SimulationComparisonData] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -157,6 +250,7 @@ class OptimizationRunSummary(BaseModel):
     is_scenario: bool
     scenario_name: Optional[str]
     solver_time_ms: float
+    simulation_parameters: Optional[Dict[str, Any]] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -190,6 +284,10 @@ class ScenarioSimulateRequest(BaseModel):
     """What-if scenario parameters that do NOT mutate real inventory."""
 
     scenario_name: Optional[str] = "What-If Simulation"
+    demand_increase_pct: float = Field(0.0, ge=0.0, le=500.0)
+    inventory_reduction_pct: float = Field(0.0, ge=0.0, le=100.0)
+    transport_cost_increase_pct: float = Field(0.0, ge=0.0, le=500.0)
+    urgency_escalation: str = Field("None", description="None, Medium to High, or High to Critical")
     inventory_overrides: Optional[List[InventoryOverride]] = None
     demand_overrides: Optional[List[DemandOverride]] = None
     cost_overrides: Optional[List[CostOverride]] = None

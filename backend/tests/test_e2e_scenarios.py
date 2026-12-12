@@ -81,7 +81,7 @@ def test_e2e_assam_flood_sufficient_inventory_workflow(client: TestClient, db_se
     assert dash_data["total_recorded_demand"] > 0
 
     # 4. Verify cross-module reflection in Analytics & Maps overview API
-    analytics_resp = client.get(f"/api/analytics/overview?plan_id={plan['id']}")
+    analytics_resp = client.get(f"/api/analytics/overview?scenario_id=assam_flood&plan_id={plan['id']}")
     assert analytics_resp.status_code == 200
     analytics_data = analytics_resp.json()
 

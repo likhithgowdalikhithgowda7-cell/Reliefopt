@@ -14,11 +14,13 @@ from app.models.optimization import (
     OptimizationAllocation,
     OptimizationUnmetDemand,
 )
+from app.models.disaster_intelligence import DisasterEvent
 from app.schemas.analytics import (
     WarehouseMapPoint,
     VillageMapPoint,
     VillageDemandItem,
     DistributionRoutePoint,
+    DisasterEventMapPoint,
     InvalidCoordinateWarning,
     AnalyticsKPIs,
     UrgencyDistributionItem,
@@ -95,13 +97,19 @@ def get_analytics_overview(
     scenario_id: str = "original",
 ) -> AnalyticsOverviewResponse:
     """Consolidate PostgreSQL data into map geometries, KPIs and Plotly datasets for a scenario."""
-    # Determine Selected Optimization Run first so we know target_scenario_id
+    # Determine Selected Optimization Run strictly within the requested scenario_id
+    target_scenario_id = scenario_id
     selected_run: Optional[OptimizationRun] = None
     if plan_id is not None:
-        selected_run = db.query(OptimizationRun).filter(OptimizationRun.id == plan_id).first()
-        target_scenario_id = selected_run.scenario_id if selected_run else scenario_id
-    else:
-        target_scenario_id = scenario_id
+        selected_run = (
+            db.query(OptimizationRun)
+            .filter(
+                OptimizationRun.id == plan_id,
+                OptimizationRun.scenario_id == target_scenario_id,
+            )
+            .first()
+        )
+    if selected_run is None:
         selected_run = (
             db.query(OptimizationRun)
             .filter(
@@ -418,7 +426,7 @@ def get_analytics_overview(
             )
         )
 
-    # Chart 5: Historical Plan Cost Comparisons (scoped to target_scenario_id)
+    # Chart 5: Historical Plan Cost Comparisons (strictly scoped to target_scenario_id)
     all_runs = (
         db.query(OptimizationRun)
         .filter(OptimizationRun.scenario_id == target_scenario_id)
@@ -426,6 +434,19 @@ def get_analytics_overview(
         .limit(10)
         .all()
     )
+    run_ids_for_chart = [r.id for r in all_runs]
+    unit_allocations_by_run: Dict[int, Dict[str, float]] = {}
+    if run_ids_for_chart:
+        run_alloc_rows = (
+            db.query(OptimizationAllocation)
+            .filter(OptimizationAllocation.run_id.in_(run_ids_for_chart))
+            .all()
+        )
+        for ra in run_alloc_rows:
+            u = ra.supply_unit or "Units"
+            run_map = unit_allocations_by_run.setdefault(ra.run_id, {})
+            run_map[u] = round(run_map.get(u, 0.0) + float(ra.allocated_quantity), 2)
+
     plan_cost_comparisons: List[PlanCostComparisonItem] = [
         PlanCostComparisonItem(
             run_id=str(r.id),
@@ -433,6 +454,7 @@ def get_analytics_overview(
             status=r.status,
             total_cost=float(r.total_transport_cost),
             total_allocated=float(r.total_allocated),
+            unit_allocations=unit_allocations_by_run.get(r.id, {}),
             overall_fulfilment_pct=float(r.overall_fulfilment_pct),
             created_at=r.created_at.strftime("%Y-%m-%d %H:%M") if r.created_at else "",
         )
@@ -485,11 +507,43 @@ def get_analytics_overview(
         for r in all_runs
     ]
 
+    # 7b. Disaster Intelligence Map Points (strictly scoped to target_scenario_id, valid coordinates only)
+    raw_disaster_events = (
+        db.query(DisasterEvent)
+        .filter(
+            DisasterEvent.scenario_id == target_scenario_id,
+            DisasterEvent.event_status.in_(["Active", "Updated"]),
+        )
+        .order_by(desc(DisasterEvent.id))
+        .all()
+    )
+    disaster_events_geo: List[DisasterEventMapPoint] = [
+        DisasterEventMapPoint(
+            id=ev.id,
+            event_uid=ev.event_uid,
+            disaster_type=ev.disaster_type,
+            event_title=ev.event_title,
+            state=ev.state,
+            district=ev.district,
+            latitude=ev.latitude,
+            longitude=ev.longitude,
+            severity=ev.severity,
+            event_status=ev.event_status,
+            verification_status=ev.verification_status,
+            source_name=ev.source_name,
+            source_reference_url=ev.source_reference_url,
+            reported_at=ev.reported_at.strftime("%Y-%m-%d %H:%M") if ev.reported_at else None,
+        )
+        for ev in raw_disaster_events
+        if _is_valid_coordinate(ev.latitude, ev.longitude)
+    ]
+
     return AnalyticsOverviewResponse(
         kpis=kpis,
         warehouses_geo=warehouses_geo,
         villages_geo=villages_geo,
         distribution_routes=distribution_routes,
+        disaster_events_geo=disaster_events_geo,
         invalid_coordinates=invalid_coords,
         urgency_distribution=urgency_distribution,
         warehouse_stock=warehouse_stock,

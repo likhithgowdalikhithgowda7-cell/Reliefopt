@@ -15,8 +15,13 @@ from app.schemas.optimization import (
     FairnessMetrics,
     VillageFairnessItem,
     UrgencyTierMetric,
+    VillagePriorityExplanation,
     OptimizationSolveResponse,
 )
+
+DEMAND_PRIORITY_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
+ALERT_PRIORITY_RANK = {"Low": 1, "Moderate": 2, "High": 3, "Critical": 4}
+RANK_TO_PRIORITY = {1: "Low", 2: "Medium", 3: "High", 4: "Critical"}
 
 
 class ReliefOptimizationSolver:
@@ -32,6 +37,7 @@ class ReliefOptimizationSolver:
         costs: Dict[Tuple[int, int], float],
         scenario_name: Optional[str] = None,
         is_scenario: bool = False,
+        village_alerts: Optional[Dict[int, Dict[str, Any]]] = None,
     ):
         self.warehouses = warehouses
         self.villages = villages
@@ -41,11 +47,48 @@ class ReliefOptimizationSolver:
         self.costs = costs  # (warehouse_id, village_id) -> cost_per_unit
         self.scenario_name = scenario_name
         self.is_scenario = is_scenario
+        self.village_alerts = village_alerts or {}
 
         # Fast lookups
         self.warehouse_map = {w["id"]: w for w in warehouses}
         self.village_map = {v["id"]: v for v in villages}
         self.supply_map = {s["id"]: s for s in supplies}
+
+    def _resolve_effective_priority(
+        self, village_id: int, demand_urgency: str
+    ) -> Tuple[str, Optional[str], bool, str]:
+        """Compute final optimization priority by combining demand urgency with active risk alert severity."""
+        alert_info = self.village_alerts.get(village_id)
+        if not alert_info or not alert_info.get("highest_severity"):
+            return (
+                demand_urgency,
+                None,
+                False,
+                "Unchanged (No active system-generated risk alerts)",
+            )
+
+        alert_sev = alert_info["highest_severity"]
+        alert_types = alert_info.get("alert_types", [])
+        types_label = ", ".join(alert_types) if alert_types else "Disaster"
+
+        d_rank = DEMAND_PRIORITY_RANK.get(demand_urgency, 2)
+        a_rank = ALERT_PRIORITY_RANK.get(alert_sev, 0)
+
+        if a_rank > d_rank:
+            final_prio = RANK_TO_PRIORITY.get(a_rank, demand_urgency)
+            return (
+                final_prio,
+                alert_sev,
+                True,
+                f"Elevated from {demand_urgency} to {final_prio} due to Active {alert_sev} {types_label} risk alert",
+            )
+
+        return (
+            demand_urgency,
+            alert_sev,
+            False,
+            f"Maintained at {demand_urgency} (Active {alert_sev} {types_label} alert does not exceed demand urgency)",
+        )
 
     def validate_inputs(self) -> Tuple[bool, Optional[str]]:
         """Validate input consistency and identify missing cost routes."""
@@ -200,7 +243,8 @@ class ReliefOptimizationSolver:
             )
             crit_demands_for_sup = [
                 d for d in self.demands
-                if d["supply_id"] == sup_id and d.get("urgency_level") == "Critical"
+                if d["supply_id"] == sup_id
+                and self._resolve_effective_priority(d["village_id"], d.get("urgency_level", "Medium"))[0] == "Critical"
             ]
             total_crit_req = sum(float(d["required_quantity"]) for d in crit_demands_for_sup)
             if total_stock_for_sup >= total_crit_req and total_crit_req > 0:
@@ -227,12 +271,13 @@ class ReliefOptimizationSolver:
         objective = solver.Objective()
         objective.SetMinimization()
 
-        # Penalize unmet demand according to urgency
+        # Penalize unmet demand according to effective urgency (demand urgency + active risk alert)
         for demand in self.demands:
             vil_id = demand["village_id"]
             sup_id = demand["supply_id"]
             urgency = demand.get("urgency_level", "Medium")
-            penalty = penalty_map.get(urgency, 10_000.0 * c_scale)
+            eff_urgency, _, _, _ = self._resolve_effective_priority(vil_id, urgency)
+            penalty = penalty_map.get(eff_urgency, 10_000.0 * c_scale)
 
             if (vil_id, sup_id) in u:
                 objective.SetCoefficient(u[(vil_id, sup_id)], penalty)
@@ -322,6 +367,7 @@ class ReliefOptimizationSolver:
 
             vil_obj = self.village_map.get(vil_id, {})
             sup_obj = self.supply_map.get(sup_id, {})
+            eff_prio, alert_sev, was_adjusted, reason = self._resolve_effective_priority(vil_id, urgency)
 
             demand_fulfilment_list.append(
                 DemandFulfilmentDetail(
@@ -336,6 +382,10 @@ class ReliefOptimizationSolver:
                     unmet_quantity=unmet_val,
                     urgency_level=urgency,
                     fulfilment_pct=fulfil_pct,
+                    active_alert_severity=alert_sev,
+                    effective_priority=eff_prio,
+                    priority_adjusted=was_adjusted,
+                    priority_reason=reason,
                 )
             )
 
@@ -397,6 +447,40 @@ class ReliefOptimizationSolver:
             "constraints or urgency penalties. Evaluate Gini coefficient and Hoover index post-solve."
         )
 
+        # Build per-village priority explanation summary
+        village_priority_summary: List[VillagePriorityExplanation] = []
+        village_highest_demand: Dict[int, str] = {}
+        for d in self.demands:
+            v_id = d["village_id"]
+            u_lvl = d.get("urgency_level", "Medium")
+            if v_id not in village_highest_demand or DEMAND_PRIORITY_RANK.get(u_lvl, 0) > DEMAND_PRIORITY_RANK.get(village_highest_demand[v_id], 0):
+                village_highest_demand[v_id] = u_lvl
+
+        for v_id, highest_dem_u in village_highest_demand.items():
+            v_obj = self.village_map.get(v_id, {})
+            a_info = self.village_alerts.get(v_id)
+            final_p, a_sev, is_adj, adj_reason = self._resolve_effective_priority(v_id, highest_dem_u)
+            village_priority_summary.append(
+                VillagePriorityExplanation(
+                    village_id=v_id,
+                    village_name=v_obj.get("name", f"Village #{v_id}"),
+                    village_district=v_obj.get("district"),
+                    highest_demand_urgency=highest_dem_u,
+                    active_alert_severity=a_sev,
+                    active_alert_types=a_info.get("alert_types", []) if a_info else [],
+                    final_priority=final_p,
+                    priority_adjusted=is_adj,
+                    adjustment_reason=adj_reason,
+                )
+            )
+
+        active_alerts_used_count = sum(
+            info.get("alert_count", 0)
+            for v_id, info in self.village_alerts.items()
+            if v_id in village_highest_demand
+        )
+        adjusted_villages_count = sum(1 for item in village_priority_summary if item.priority_adjusted)
+
         return OptimizationSolveResponse(
             run_id=run_id,
             status=status_str,
@@ -424,6 +508,9 @@ class ReliefOptimizationSolver:
             demand_fulfilment=demand_fulfilment_list,
             stock_usage=stock_usage_list,
             fairness=fairness,
+            active_alerts_used_count=active_alerts_used_count,
+            priority_adjusted_villages_count=adjusted_villages_count,
+            village_priority_summary=village_priority_summary,
         )
 
     def _compute_fairness_metrics(
@@ -450,7 +537,8 @@ class ReliefOptimizationSolver:
             village_totals[key]["allocated"] += item.allocated_quantity
 
             # Per urgency aggregation
-            urg = item.urgency_level if item.urgency_level in urgency_totals else "Medium"
+            eff = item.effective_priority or item.urgency_level
+            urg = eff if eff in urgency_totals else "Medium"
             urgency_totals[urg]["demanded"] += item.required_quantity
             urgency_totals[urg]["allocated"] += item.allocated_quantity
             urgency_totals[urg]["unmet"] += item.unmet_quantity
@@ -582,6 +670,40 @@ class ReliefOptimizationSolver:
         total_requested = sum(float(d["required_quantity"]) for d in self.demands)
         fairness = self._compute_fairness_metrics(demand_fulfilment_list)
 
+        # Build per-village priority explanation summary
+        village_priority_summary: List[VillagePriorityExplanation] = []
+        village_highest_demand: Dict[int, str] = {}
+        for d in self.demands:
+            v_id = d["village_id"]
+            u_lvl = d.get("urgency_level", "Medium")
+            if v_id not in village_highest_demand or DEMAND_PRIORITY_RANK.get(u_lvl, 0) > DEMAND_PRIORITY_RANK.get(village_highest_demand[v_id], 0):
+                village_highest_demand[v_id] = u_lvl
+
+        for v_id, highest_dem_u in village_highest_demand.items():
+            v_obj = self.village_map.get(v_id, {})
+            a_info = self.village_alerts.get(v_id)
+            final_p, a_sev, is_adj, adj_reason = self._resolve_effective_priority(v_id, highest_dem_u)
+            village_priority_summary.append(
+                VillagePriorityExplanation(
+                    village_id=v_id,
+                    village_name=v_obj.get("name", f"Village #{v_id}"),
+                    village_district=v_obj.get("district"),
+                    highest_demand_urgency=highest_dem_u,
+                    active_alert_severity=a_sev,
+                    active_alert_types=a_info.get("alert_types", []) if a_info else [],
+                    final_priority=final_p,
+                    priority_adjusted=is_adj,
+                    adjustment_reason=adj_reason,
+                )
+            )
+
+        active_alerts_used_count = sum(
+            info.get("alert_count", 0)
+            for v_id, info in self.village_alerts.items()
+            if v_id in village_highest_demand
+        )
+        adjusted_villages_count = sum(1 for item in village_priority_summary if item.priority_adjusted)
+
         return OptimizationSolveResponse(
             run_id=run_id,
             status=status,
@@ -609,12 +731,49 @@ class ReliefOptimizationSolver:
             demand_fulfilment=demand_fulfilment_list,
             stock_usage=[],
             fairness=fairness,
+            active_alerts_used_count=active_alerts_used_count,
+            priority_adjusted_villages_count=adjusted_villages_count,
+            village_priority_summary=village_priority_summary,
         )
 
     def _build_infeasible_response(
         self, run_id: str, status: str, message: str, solver_time_ms: float
     ) -> OptimizationSolveResponse:
         """Handle solver infeasibility or abnormal termination."""
+        # Build per-village priority explanation summary
+        village_priority_summary: List[VillagePriorityExplanation] = []
+        village_highest_demand: Dict[int, str] = {}
+        for d in self.demands:
+            v_id = d["village_id"]
+            u_lvl = d.get("urgency_level", "Medium")
+            if v_id not in village_highest_demand or DEMAND_PRIORITY_RANK.get(u_lvl, 0) > DEMAND_PRIORITY_RANK.get(village_highest_demand[v_id], 0):
+                village_highest_demand[v_id] = u_lvl
+
+        for v_id, highest_dem_u in village_highest_demand.items():
+            v_obj = self.village_map.get(v_id, {})
+            a_info = self.village_alerts.get(v_id)
+            final_p, a_sev, is_adj, adj_reason = self._resolve_effective_priority(v_id, highest_dem_u)
+            village_priority_summary.append(
+                VillagePriorityExplanation(
+                    village_id=v_id,
+                    village_name=v_obj.get("name", f"Village #{v_id}"),
+                    village_district=v_obj.get("district"),
+                    highest_demand_urgency=highest_dem_u,
+                    active_alert_severity=a_sev,
+                    active_alert_types=a_info.get("alert_types", []) if a_info else [],
+                    final_priority=final_p,
+                    priority_adjusted=is_adj,
+                    adjustment_reason=adj_reason,
+                )
+            )
+
+        active_alerts_used_count = sum(
+            info.get("alert_count", 0)
+            for v_id, info in self.village_alerts.items()
+            if v_id in village_highest_demand
+        )
+        adjusted_villages_count = sum(1 for item in village_priority_summary if item.priority_adjusted)
+
         return OptimizationSolveResponse(
             run_id=run_id,
             status=status,
@@ -650,4 +809,7 @@ class ReliefOptimizationSolver:
                 fairness_score_rating="Severe Disparity",
                 urgency_breakdown={},
             ),
+            active_alerts_used_count=active_alerts_used_count,
+            priority_adjusted_villages_count=adjusted_villages_count,
+            village_priority_summary=village_priority_summary,
         )

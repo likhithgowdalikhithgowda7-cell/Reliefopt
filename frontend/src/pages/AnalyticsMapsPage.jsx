@@ -105,6 +105,41 @@ const createVillageMarkerIcon = (urgency) => {
   });
 };
 
+const createDisasterEventMarkerIcon = (verificationStatus) => {
+  const styles = {
+    'Official Government Warning': { bg: '#b91c1c', code: 'W' },
+    'Satellite or Event Detection': { bg: '#0284c7', code: 'S' },
+    'Confirmed Disaster Impact Report': { bg: '#c2410c', code: 'C' },
+    'Field-Verified Disaster Report': { bg: '#7e22ce', code: 'F' },
+  };
+  const cfg = styles[verificationStatus] || { bg: '#0284c7', code: 'E' };
+
+  return L.divIcon({
+    className: 'custom-leaflet-marker disaster-event-marker',
+    html: `
+      <div style="
+        background: ${cfg.bg};
+        color: #ffffff;
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        transform: rotate(45deg);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 2px solid #ffffff;
+        box-shadow: 0 3px 8px rgba(0,0,0,0.3);
+        cursor: pointer;
+      ">
+        <span style="transform: rotate(-45deg); font-weight: 800; font-size: 11px;">${cfg.code}</span>
+      </div>
+    `,
+    iconSize: [26, 26],
+    iconAnchor: [13, 13],
+    popupAnchor: [0, -14],
+  });
+};
+
 // Regional operational boundaries for Indian emergency relief (6°N–38°N, 68°E–99°E)
 const isWithinOperationalBounds = (lat, lng) => {
   return (
@@ -226,6 +261,7 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
   const [showWarehouses, setShowWarehouses] = useState(true);
   const [showVillages, setShowVillages] = useState(true);
   const [showRoutes, setShowRoutes] = useState(true);
+  const [showDisasterEvents, setShowDisasterEvents] = useState(true);
   const [fitTrigger, setFitTrigger] = useState(0);
   const [resetTrigger, setResetTrigger] = useState(0);
 
@@ -268,8 +304,10 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
       const res = await analyticsApi.getOverview(params);
       if (res.success && res.data) {
         setData(res.data);
-        if (!selectedPlanId && res.data.selected_plan_id) {
+        if (res.data.selected_plan_id && String(res.data.selected_plan_id) !== selectedPlanId) {
           setSelectedPlanId(String(res.data.selected_plan_id));
+        } else if (!res.data.selected_plan_id && selectedPlanId) {
+          setSelectedPlanId('');
         }
         // Auto-fit bounds to available markers after initial data load
         setFitTrigger((prev) => prev + 1);
@@ -668,6 +706,16 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
                   />
                   <span>Distribution Links ({data?.distribution_routes?.length || 0})</span>
                 </label>
+
+                <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showDisasterEvents}
+                    onChange={(e) => setShowDisasterEvents(e.target.checked)}
+                    className="rounded text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Disaster Events ({data?.disaster_events_geo?.length || 0})</span>
+                </label>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -1002,6 +1050,36 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
                       </Popup>
                     </Polyline>
                   ))}
+
+                {/* India Disaster Intelligence Event Markers */}
+                {showDisasterEvents &&
+                  data?.disaster_events_geo
+                    ?.filter((ev) => isWithinOperationalBounds(ev.latitude, ev.longitude))
+                    .map((ev) => (
+                      <Marker
+                        key={`disaster-ev-${ev.id}`}
+                        position={[ev.latitude, ev.longitude]}
+                        icon={createDisasterEventMarkerIcon(ev.verification_status)}
+                      >
+                        <Popup minWidth={240}>
+                          <div className="popup-card text-xs">
+                            <div className="font-bold text-slate-900 mb-1">{ev.event_title}</div>
+                            <div className="space-y-1 text-slate-600">
+                              <div><strong>Type:</strong> {ev.disaster_type}</div>
+                              <div><strong>Verification:</strong> {ev.verification_status}</div>
+                              <div><strong>Source:</strong> {ev.source_name}</div>
+                              <div><strong>Severity:</strong> {ev.severity || 'Not Supplied'}</div>
+                              {(ev.state || ev.district) && (
+                                <div><strong>Location:</strong> {[ev.district, ev.state].filter(Boolean).join(', ')}</div>
+                              )}
+                              {ev.reported_at && (
+                                <div><strong>Reported:</strong> {ev.reported_at}</div>
+                              )}
+                            </div>
+                          </div>
+                        </Popup>
+                      </Marker>
+                    ))}
               </MapContainer>
 
               {/* Floating Map Legend */}
@@ -1035,6 +1113,22 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
                     <span className="w-5 h-0.5 bg-sky-500 border-t-2 border-dashed border-sky-500 inline-block"></span>
                     <span className="text-slate-600">Optimization Allocation Link</span>
                   </div>
+                  <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
+                    <span className="w-3 h-3 rounded-sm rotate-45 inline-block" style={{ background: '#b91c1c' }}></span>
+                    <span className="text-slate-600">Official Govt Warning (W)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-sm rotate-45 inline-block" style={{ background: '#0284c7' }}></span>
+                    <span className="text-slate-600">Satellite / Event Detection (S)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-sm rotate-45 inline-block" style={{ background: '#c2410c' }}></span>
+                    <span className="text-slate-600">Confirmed Impact Report (C)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-sm rotate-45 inline-block" style={{ background: '#7e22ce' }}></span>
+                    <span className="text-slate-600">Field-Verified Event (F)</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1042,59 +1136,113 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
         )}
 
         {/* TAB 2: PLOTLY ANALYTICAL DASHBOARD */}
-        {activeTab === 'analytics' && (
+        {activeTab === 'analytics' && (() => {
+          const supplyUnitMap = {};
+          (data?.available_supplies || []).forEach((s) => {
+            const match = typeof s.extra === 'string' ? s.extra.match(/\(([^)]+)\)/) : null;
+            supplyUnitMap[s.name] = match ? match[1] : 'Units';
+          });
+
+          const villageUnitsMap = {};
+          (data?.distribution_routes || []).forEach((r) => {
+            if (!r.village_name || !r.supply_unit) return;
+            if (!villageUnitsMap[r.village_name]) villageUnitsMap[r.village_name] = new Set();
+            villageUnitsMap[r.village_name].add(r.supply_unit);
+          });
+          const getVillageUnitLabel = (vName) => {
+            const set = villageUnitsMap[vName];
+            return set && set.size > 0 ? Array.from(set).join('/') : 'units';
+          };
+
+          const urgencyColorMap = {
+            Critical: '#dc2626',
+            High: '#ea580c',
+            Medium: '#2563eb',
+            Low: '#16a34a',
+          };
+
+          const shortenLabel = (label, maxLen = 18) => {
+            if (!label || typeof label !== 'string') return '';
+            return label.length > maxLen ? `${label.slice(0, maxLen - 1)}…` : label;
+          };
+
+          const chartHeight = 320;
+          const unitChartHeight = 230;
+
+          return (
           <div className="analytics-dashboard-container space-y-6 mb-8">
             {/* Row 1: Chart 1 (Demand vs Allocation) & Chart 2 (Urgency Distribution) */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Chart 1: Demand vs Allocation per Village (2 cols) */}
-              <div className="lg:col-span-2 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-                <div className="flex items-center justify-between mb-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              {/* Chart 1: Demand vs Allocation per Village (Vertical Grouped Column Chart) */}
+              <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                <div className="flex items-center justify-between mb-3">
                   <div>
                     <h3 className="text-base font-bold text-slate-800">
                       Chart 1 — Demand vs. Allocated Supplies
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Comparison of requested, allocated, and unmet supply units across villages.
+                      Requested demand, allocated supplies, and unmet deficit per village.
                     </p>
                   </div>
                 </div>
 
-                {data?.village_allocations?.length > 0 ? (
-                  <Plot
-                    data={[
-                      {
-                        x: data.village_allocations.map((v) => v.village_name),
-                        y: data.village_allocations.map((v) => v.requested_quantity),
-                        name: 'Requested Demand',
-                        type: 'bar',
-                        marker: { color: '#1e3a8a' },
-                      },
-                      {
-                        x: data.village_allocations.map((v) => v.village_name),
-                        y: data.village_allocations.map((v) => v.allocated_quantity),
-                        name: 'Allocated Supplies',
-                        type: 'bar',
-                        marker: { color: '#059669' },
-                      },
-                      {
-                        x: data.village_allocations.map((v) => v.village_name),
-                        y: data.village_allocations.map((v) => v.unmet_quantity),
-                        name: 'Unmet Deficit',
-                        type: 'bar',
-                        marker: { color: '#dc2626' },
-                      },
-                    ]}
-                    layout={{
-                      ...plotLayoutDefaults,
-                      barmode: 'group',
-                      height: 340,
-                      xaxis: { title: 'Affected Village', tickangle: -20 },
-                      yaxis: { title: 'Supply Units' },
-                    }}
-                    config={{ responsive: true, displayModeBar: false }}
-                    style={{ width: '100%', height: '340px' }}
-                  />
-                ) : (
+                {data?.village_allocations?.length > 0 ? (() => {
+                  const xLabels = data.village_allocations.map((v) => shortenLabel(v.village_name, 16));
+                  return (
+                    <Plot
+                      data={[
+                        {
+                          x: xLabels,
+                          y: data.village_allocations.map((v) => v.requested_quantity),
+                          customdata: data.village_allocations.map((v) => [
+                            v.village_name,
+                            getVillageUnitLabel(v.village_name),
+                          ]),
+                          name: 'Requested Demand',
+                          type: 'bar',
+                          marker: { color: '#1e3a8a' },
+                          hovertemplate: '<b>%{customdata[0]}</b><br>Requested: %{y:,.0f} %{customdata[1]}<extra></extra>',
+                        },
+                        {
+                          x: xLabels,
+                          y: data.village_allocations.map((v) => v.allocated_quantity),
+                          customdata: data.village_allocations.map((v) => [
+                            v.village_name,
+                            getVillageUnitLabel(v.village_name),
+                          ]),
+                          name: 'Allocated Supplies',
+                          type: 'bar',
+                          marker: { color: '#059669' },
+                          hovertemplate: '<b>%{customdata[0]}</b><br>Allocated: %{y:,.0f} %{customdata[1]}<extra></extra>',
+                        },
+                        {
+                          x: xLabels,
+                          y: data.village_allocations.map((v) => v.unmet_quantity),
+                          customdata: data.village_allocations.map((v) => [
+                            v.village_name,
+                            getVillageUnitLabel(v.village_name),
+                          ]),
+                          name: 'Unmet Deficit',
+                          type: 'bar',
+                          marker: { color: '#dc2626' },
+                          hovertemplate: '<b>%{customdata[0]}</b><br>Unmet Deficit: %{y:,.0f} %{customdata[1]}<extra></extra>',
+                        },
+                      ]}
+                      layout={{
+                        ...plotLayoutDefaults,
+                        barmode: 'group',
+                        bargap: 0.25,
+                        height: chartHeight,
+                        margin: { t: 40, r: 20, b: 68, l: 65 },
+                        xaxis: { title: 'Affected Village', tickangle: -20, automargin: true },
+                        yaxis: { title: 'Supply Quantity (Units)', separatethousands: true },
+                        legend: { orientation: 'h', y: 1.15, x: 0 },
+                      }}
+                      config={{ responsive: true, displayModeBar: false }}
+                      style={{ width: '100%', height: `${chartHeight}px` }}
+                    />
+                  );
+                })() : (
                   <div className="h-64 flex items-center justify-center text-slate-400 text-sm">
                     No village demand records available.
                   </div>
@@ -1113,28 +1261,68 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
                 </div>
 
                 {data?.urgency_distribution?.some((u) => u.total_quantity > 0) ? (
-                  <Plot
-                    data={[
-                      {
-                        labels: data.urgency_distribution.map((u) => `${u.urgency_level} Priority`),
-                        values: data.urgency_distribution.map((u) => u.total_quantity),
-                        type: 'pie',
-                        hole: 0.45,
-                        textinfo: 'label+percent',
-                        textposition: 'inside',
-                        marker: {
-                          colors: ['#dc2626', '#ea580c', '#2563eb', '#16a34a'],
-                        },
-                      },
-                    ]}
-                    layout={{
-                      ...plotLayoutDefaults,
-                      height: 340,
-                      showlegend: false,
-                    }}
-                    config={{ responsive: true, displayModeBar: false }}
-                    style={{ width: '100%', height: '340px' }}
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-center">
+                    <div className="sm:col-span-3">
+                      <Plot
+                        data={[
+                          {
+                            labels: data.urgency_distribution.map((u) => `${u.urgency_level} Priority`),
+                            values: data.urgency_distribution.map((u) => u.total_quantity),
+                            type: 'pie',
+                            hole: 0.5,
+                            textinfo: 'percent',
+                            textposition: 'inside',
+                            insidetextorientation: 'horizontal',
+                            hovertemplate: '<b>%{label}</b><br>Demand: %{value:,.0f} units<br>Share: %{percent}<extra></extra>',
+                            marker: {
+                              colors: data.urgency_distribution.map(
+                                (u) => urgencyColorMap[u.urgency_level] || '#64748b'
+                              ),
+                            },
+                          },
+                        ]}
+                        layout={{
+                          ...plotLayoutDefaults,
+                          height: 300,
+                          margin: { t: 10, r: 10, b: 10, l: 10 },
+                          showlegend: false,
+                        }}
+                        config={{ responsive: true, displayModeBar: false }}
+                        style={{ width: '100%', height: '300px' }}
+                      />
+                    </div>
+                    <div className="sm:col-span-2 space-y-2.5">
+                      {(() => {
+                        const totalUrgQty = data.urgency_distribution.reduce(
+                          (acc, item) => acc + (Number(item.total_quantity) || 0),
+                          0
+                        );
+                        return data.urgency_distribution.map((u) => {
+                          const qty = Number(u.total_quantity) || 0;
+                          const pct = totalUrgQty > 0 ? ((qty / totalUrgQty) * 100).toFixed(1) : '0.0';
+                          const color = urgencyColorMap[u.urgency_level] || '#64748b';
+                          return (
+                            <div
+                              key={u.urgency_level}
+                              className="flex items-center justify-between text-xs p-2 rounded-lg bg-slate-50 border border-slate-100"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="w-3 h-3 rounded-full inline-block flex-shrink-0"
+                                  style={{ backgroundColor: color }}
+                                />
+                                <span className="font-semibold text-slate-700">{u.urgency_level}</span>
+                              </div>
+                              <div className="text-right">
+                                <div className="font-bold text-slate-800">{pct}%</div>
+                                <div className="text-slate-500">{qty.toLocaleString()} units</div>
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
                 ) : (
                   <div className="h-64 flex items-center justify-center text-slate-400 text-sm">
                     No urgency records available.
@@ -1143,94 +1331,160 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
               </div>
             </div>
 
-            {/* Row 2: Chart 3 (Warehouse Inventory) & Chart 4 (Village-wise Allocation) */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Chart 3: Warehouse Inventory Breakdown */}
+            {/* Row 2: Chart 3 (Full-Width Warehouse Inventory Distribution with 3 Equal Unit Panels) */}
+            <div className="grid grid-cols-1 gap-6">
+              {/* Chart 3: Warehouse Inventory Breakdown Grouped by Supply Unit */}
               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                 <div className="mb-4">
                   <h3 className="text-base font-bold text-slate-800">
                     Chart 3 — Warehouse Inventory Distribution
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Available stock on hand categorized by warehouse depot.
+                    Stock grouped strictly by supply unit (Litres, Kits, Packs) so incompatible units are never combined into one scale.
                   </p>
                 </div>
 
-                {data?.warehouse_stock?.length > 0 ? (
-                  <Plot
-                    data={(() => {
-                      // Collect all distinct supply names
-                      const allSupplyNames = Array.from(
-                        new Set(data.warehouse_stock.flatMap((w) => Object.keys(w.supplies || {})))
-                      );
-                      const palette = ['#2563eb', '#0d9488', '#f59e0b', '#8b5cf6', '#ec4899'];
+                {data?.warehouse_stock?.length > 0 ? (() => {
+                  const allSupplyNames = Array.from(
+                    new Set(data.warehouse_stock.flatMap((w) => Object.keys(w.supplies || {})))
+                  );
+                  const suppliesByUnit = {};
+                  allSupplyNames.forEach((sName) => {
+                    const unit = supplyUnitMap[sName] || 'Units';
+                    if (!suppliesByUnit[unit]) suppliesByUnit[unit] = [];
+                    suppliesByUnit[unit].push(sName);
+                  });
+                  const unitEntries = Object.entries(suppliesByUnit);
+                  const palette = ['#2563eb', '#0d9488', '#f59e0b', '#8b5cf6', '#ec4899'];
+                  const chart3UnitHeight = 300;
 
-                      return allSupplyNames.map((sName, idx) => ({
-                        x: data.warehouse_stock.map((w) => w.warehouse_name),
-                        y: data.warehouse_stock.map((w) => w.supplies[sName] || 0),
-                        name: sName,
-                        type: 'bar',
-                        marker: { color: palette[idx % palette.length] },
-                      }));
-                    })()}
-                    layout={{
-                      ...plotLayoutDefaults,
-                      barmode: 'stack',
-                      height: 320,
-                      xaxis: { title: 'Warehouse' },
-                      yaxis: { title: 'Available Quantity' },
-                    }}
-                    config={{ responsive: true, displayModeBar: false }}
-                    style={{ width: '100%', height: '320px' }}
-                  />
-                ) : (
+                  const shortWarehouseLabel = (name) => {
+                    if (!name) return '';
+                    const lower = name.toLowerCase();
+                    if (lower.includes('changsari')) return 'Changsari';
+                    if (lower.includes('phulwari')) return 'Phulwari';
+                    if (lower.includes('k.r. puram') || lower.includes('kr puram')) return 'K.R. Puram';
+                    if (lower.includes('willingdon')) return 'Willingdon';
+                    if (lower.includes('khurda')) return 'Khurda Road';
+                    if (lower.includes('sabarmati')) return 'Sabarmati';
+                    return shortenLabel(name, 14);
+                  };
+
+                  if (unitEntries.length === 0) {
+                    return (
+                      <div className="h-64 flex items-center justify-center text-slate-400 text-sm">
+                        No warehouse inventory records available.
+                      </div>
+                    );
+                  }
+
+                  const whLabels = data.warehouse_stock.map((w) => shortWarehouseLabel(w.warehouse_name));
+
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {unitEntries.map(([unit, supplyNames]) => (
+                        <div key={unit} className="border border-slate-100 rounded-lg p-3 bg-slate-50/50 flex flex-col">
+                          <div className="text-xs font-semibold text-slate-700 mb-1">
+                            Inventory Measured in {unit}
+                          </div>
+                          <Plot
+                            data={supplyNames.map((sName, idx) => ({
+                              x: whLabels,
+                              y: data.warehouse_stock.map((w) => w.supplies[sName] || 0),
+                              customdata: data.warehouse_stock.map((w) => w.warehouse_name),
+                              name: `${sName} (${unit})`,
+                              type: 'bar',
+                              marker: { color: palette[idx % palette.length] },
+                              hovertemplate: `<b>%{customdata}</b><br>${sName}: %{y:,.0f} ${unit}<extra></extra>`,
+                            }))}
+                            layout={{
+                              ...plotLayoutDefaults,
+                              barmode: 'stack',
+                              height: chart3UnitHeight,
+                              margin: { t: 40, r: 16, b: 78, l: 58 },
+                              xaxis: { tickangle: -35, automargin: true },
+                              yaxis: { title: unit, separatethousands: true },
+                              legend: { orientation: 'h', y: 1.18, x: 0, font: { size: 10 } },
+                            }}
+                            config={{ responsive: true, displayModeBar: false }}
+                            style={{ width: '100%', height: `${chart3UnitHeight}px` }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })() : (
                   <div className="h-64 flex items-center justify-center text-slate-400 text-sm">
                     No warehouse inventory records available.
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Row 2b: Chart 4 (Village-wise Supply Allocation) */}
+            <div className="grid grid-cols-1 gap-6">
 
               {/* Chart 4: Village-wise Supply Allocation */}
               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-                <div className="mb-4">
+                <div className="mb-3">
                   <h3 className="text-base font-bold text-slate-800">
                     Chart 4 — Village-Wise Supply Allocation
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Total quantities allocated to each flood-affected community.
+                    Allocated quantities with fulfilment status: Green (100% Fulfilled), Amber (50–99%), Red (&lt;50%).
                   </p>
                 </div>
 
-                {data?.village_allocations?.length > 0 ? (
-                  <Plot
-                    data={[
-                      {
-                        x: data.village_allocations.map((v) => v.village_name),
-                        y: data.village_allocations.map((v) => v.allocated_quantity),
-                        type: 'bar',
-                        marker: {
-                          color: data.village_allocations.map((v) =>
-                            v.fulfilment_pct >= 100
-                              ? '#059669'
-                              : v.fulfilment_pct >= 50
-                              ? '#f59e0b'
-                              : '#dc2626'
+                {data?.village_allocations?.length > 0 ? (() => {
+                  const xLabels = data.village_allocations.map((v) => shortenLabel(v.village_name, 16));
+                  return (
+                    <Plot
+                      data={[
+                        {
+                          x: xLabels,
+                          y: data.village_allocations.map((v) => v.allocated_quantity),
+                          customdata: data.village_allocations.map((v) => [
+                            v.village_name,
+                            v.requested_quantity,
+                            v.unmet_quantity,
+                            v.fulfilment_pct,
+                            getVillageUnitLabel(v.village_name),
+                          ]),
+                          type: 'bar',
+                          marker: {
+                            color: data.village_allocations.map((v) =>
+                              v.requested_quantity === 0
+                                ? '#94a3b8'
+                                : v.fulfilment_pct >= 100
+                                ? '#059669'
+                                : v.fulfilment_pct >= 50
+                                ? '#f59e0b'
+                                : '#dc2626'
+                            ),
+                          },
+                          text: data.village_allocations.map((v) =>
+                            v.requested_quantity === 0
+                              ? 'No Demand'
+                              : `${v.fulfilment_pct}%`
                           ),
+                          textposition: 'outside',
+                          hovertemplate:
+                            '<b>%{customdata[0]}</b><br>Requested: %{customdata[1]:,.0f} %{customdata[4]}<br>Allocated: %{y:,.0f} %{customdata[4]}<br>Unmet: %{customdata[2]:,.0f} %{customdata[4]}<br>Fulfilment: %{customdata[3]:.1f}%<extra></extra>',
                         },
-                        text: data.village_allocations.map((v) => `${v.fulfilment_pct}%`),
-                        textposition: 'auto',
-                      },
-                    ]}
-                    layout={{
-                      ...plotLayoutDefaults,
-                      height: 320,
-                      xaxis: { title: 'Village' },
-                      yaxis: { title: 'Allocated Units' },
-                    }}
-                    config={{ responsive: true, displayModeBar: false }}
-                    style={{ width: '100%', height: '320px' }}
-                  />
-                ) : (
+                      ]}
+                      layout={{
+                        ...plotLayoutDefaults,
+                        height: chartHeight,
+                        bargap: 0.28,
+                        margin: { t: 24, r: 20, b: 68, l: 65 },
+                        xaxis: { title: 'Affected Village', tickangle: -20, automargin: true },
+                        yaxis: { title: 'Allocated Quantity', separatethousands: true },
+                      }}
+                      config={{ responsive: true, displayModeBar: false }}
+                      style={{ width: '100%', height: `${chartHeight}px` }}
+                    />
+                  );
+                })() : (
                   <div className="h-64 flex items-center justify-center text-slate-400 text-sm">
                     No allocation records available.
                   </div>
@@ -1238,98 +1492,204 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
               </div>
             </div>
 
-            {/* Row 3: Chart 5 (Transit Cost Analysis) & Chart 6 (Efficiency Summary) */}
+            {/* Row 3: Chart 5A (Plan Transportation Cost) & Chart 5B (Plan Allocated Units by Supply Unit) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Chart 5: Historical Plan Cost Comparison */}
+              {/* Chart 5A: Plan Transportation Cost in INR (Vertical Bar Chart) */}
               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                 <div className="mb-4">
                   <h3 className="text-base font-bold text-slate-800">
-                    Chart 5 — Plan Transportation Cost & Dispatches
+                    Chart 5A — Optimization Plan Transportation Cost (₹)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Historical optimization runs comparing total transit costs and allocated units.
+                    Total logistics expenditure in Indian Rupees for historical plans in the active scenario.
                   </p>
                 </div>
 
-                {data?.plan_cost_comparisons?.length > 0 ? (
-                  <Plot
-                    data={[
-                      {
-                        x: data.plan_cost_comparisons.map((p) => p.scenario_name),
-                        y: data.plan_cost_comparisons.map((p) => p.total_cost),
-                        name: 'Transit Cost (₹)',
-                        type: 'bar',
-                        marker: { color: '#0284c7' },
-                        yaxis: 'y1',
-                      },
-                      {
-                        x: data.plan_cost_comparisons.map((p) => p.scenario_name),
-                        y: data.plan_cost_comparisons.map((p) => p.total_allocated),
-                        name: 'Allocated Units',
-                        type: 'scatter',
-                        mode: 'lines+markers',
-                        marker: { color: '#10b981', size: 8 },
-                        line: { color: '#10b981', width: 3 },
-                        yaxis: 'y2',
-                      },
-                    ]}
-                    layout={{
-                      ...plotLayoutDefaults,
-                      height: 320,
-                      xaxis: { title: 'Optimization Plan' },
-                      yaxis: { title: 'Transit Cost (₹)' },
-                      yaxis2: {
-                        title: 'Allocated Units',
-                        overlaying: 'y',
-                        side: 'right',
-                      },
-                    }}
-                    config={{ responsive: true, displayModeBar: false }}
-                    style={{ width: '100%', height: '320px' }}
-                  />
-                ) : (
+                {data?.plan_cost_comparisons?.length > 0 ? (() => {
+                  const planLabels = data.plan_cost_comparisons.map((_, idx) => `Plan #${idx + 1}`);
+                  return (
+                    <Plot
+                      data={[
+                        {
+                          x: planLabels,
+                          y: data.plan_cost_comparisons.map((p) => p.total_cost),
+                          customdata: data.plan_cost_comparisons.map((p) => [
+                            p.scenario_name || `Run #${p.run_id}`,
+                            p.run_id,
+                            p.created_at,
+                            p.overall_fulfilment_pct ?? 0,
+                          ]),
+                          name: 'Transportation Cost (₹)',
+                          type: 'bar',
+                          marker: { color: '#0284c7' },
+                          hovertemplate:
+                            '<b>%{x}: %{customdata[0]}</b> (Run #%{customdata[1]})<br>Date: %{customdata[2]}<br>Transportation Cost: ₹%{y:,.2f}<br>Fulfilment: %{customdata[3]:.1f}%<extra></extra>',
+                        },
+                      ]}
+                      layout={{
+                        ...plotLayoutDefaults,
+                        height: 320,
+                        margin: { t: 20, r: 20, b: 48, l: 75 },
+                        xaxis: { title: 'Optimization Plan', tickangle: 0, automargin: true },
+                        yaxis: { title: 'Transportation Cost (₹)', tickprefix: '₹', separatethousands: true },
+                      }}
+                      config={{ responsive: true, displayModeBar: false }}
+                      style={{ width: '100%', height: '320px' }}
+                    />
+                  );
+                })() : (
                   <div className="h-64 flex items-center justify-center text-slate-400 text-sm">
                     No historical optimization runs available.
                   </div>
                 )}
               </div>
 
-              {/* Chart 6: Distribution Fulfilment Efficiency Breakdown */}
+              {/* Chart 5B: Plan Allocated Units Separated by Supply Unit (Vertical Grouped Bar Chart) */}
+              <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                <div className="mb-4">
+                  <h3 className="text-base font-bold text-slate-800">
+                    Chart 5B — Optimization Plan Allocated Quantities by Unit
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Dispatched quantities grouped by supply unit (Litres, Kits, Packs) for the active scenario.
+                  </p>
+                </div>
+
+                {data?.plan_cost_comparisons?.length > 0 ? (() => {
+                  const planLabels = data.plan_cost_comparisons.map((_, idx) => `Plan #${idx + 1}`);
+                  const unitKeys = Array.from(
+                    new Set(
+                      data.plan_cost_comparisons.flatMap((p) =>
+                        p.unit_allocations && Object.keys(p.unit_allocations).length > 0
+                          ? Object.keys(p.unit_allocations)
+                          : []
+                      )
+                    )
+                  );
+                  const unitPalette = ['#10b981', '#2563eb', '#f59e0b', '#8b5cf6', '#ec4899'];
+                  const traces =
+                    unitKeys.length > 0
+                      ? unitKeys.map((unit, idx) => ({
+                          x: planLabels,
+                          y: data.plan_cost_comparisons.map(
+                            (p) => (p.unit_allocations && p.unit_allocations[unit]) || 0
+                          ),
+                          customdata: data.plan_cost_comparisons.map((p) => [
+                            p.scenario_name || `Run #${p.run_id}`,
+                            p.run_id,
+                            p.created_at,
+                            p.overall_fulfilment_pct ?? 0,
+                          ]),
+                          name: unit,
+                          type: 'bar',
+                          marker: { color: unitPalette[idx % unitPalette.length] },
+                          hovertemplate: `<b>%{x}: %{customdata[0]}</b> (Run #%{customdata[1]})<br>Allocated (${unit}): %{y:,.0f} ${unit}<br>Fulfilment: %{customdata[3]:.1f}%<extra></extra>`,
+                        }))
+                      : [
+                          {
+                            x: planLabels,
+                            y: data.plan_cost_comparisons.map((p) => p.total_allocated),
+                            customdata: data.plan_cost_comparisons.map((p) => [
+                              p.scenario_name || `Run #${p.run_id}`,
+                              p.run_id,
+                              p.created_at,
+                              p.overall_fulfilment_pct ?? 0,
+                            ]),
+                            name: 'Allocated Units',
+                            type: 'bar',
+                            marker: { color: '#10b981' },
+                            hovertemplate:
+                              '<b>%{x}: %{customdata[0]}</b> (Run #%{customdata[1]})<br>Allocated: %{y:,.0f} units<br>Fulfilment: %{customdata[3]:.1f}%<extra></extra>',
+                          },
+                        ];
+
+                  return (
+                    <Plot
+                      data={traces}
+                      layout={{
+                        ...plotLayoutDefaults,
+                        barmode: 'group',
+                        height: 320,
+                        margin: { t: 38, r: 20, b: 48, l: 65 },
+                        xaxis: { title: 'Optimization Plan', tickangle: 0, automargin: true },
+                        yaxis: { title: 'Allocated Quantity (by Unit)', separatethousands: true },
+                        legend: { orientation: 'h', y: 1.16, x: 0 },
+                      }}
+                      config={{ responsive: true, displayModeBar: false }}
+                      style={{ width: '100%', height: '320px' }}
+                    />
+                  );
+                })() : (
+                  <div className="h-64 flex items-center justify-center text-slate-400 text-sm">
+                    No historical optimization runs available.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Row 4: Chart 6 (Village Fulfilment Rate Distribution) */}
+            <div className="grid grid-cols-1 gap-6">
               <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                 <div className="mb-4">
                   <h3 className="text-base font-bold text-slate-800">
                     Chart 6 — Village Fulfilment Rate Distribution
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Proportion of required demand satisfied for each community.
+                    Percentage of required demand satisfied per village: Green (100% Fulfilled), Amber/Red (Partial), Grey (Zero Demand).
                   </p>
                 </div>
 
-                {data?.village_allocations?.length > 0 ? (
-                  <Plot
-                    data={[
-                      {
-                        x: data.village_allocations.map((v) => v.village_name),
-                        y: data.village_allocations.map((v) => v.fulfilment_pct),
-                        type: 'bar',
-                        marker: {
-                          color: '#3b82f6',
+                {data?.village_allocations?.length > 0 ? (() => {
+                  const xLabels = data.village_allocations.map((v) => shortenLabel(v.village_name, 18));
+                  return (
+                    <Plot
+                      data={[
+                        {
+                          x: xLabels,
+                          y: data.village_allocations.map((v) => (v.requested_quantity === 0 ? 0 : v.fulfilment_pct)),
+                          customdata: data.village_allocations.map((v) => [
+                            v.village_name,
+                            v.requested_quantity,
+                            v.allocated_quantity,
+                            getVillageUnitLabel(v.village_name),
+                          ]),
+                          type: 'bar',
+                          marker: {
+                            color: data.village_allocations.map((v) =>
+                              v.requested_quantity === 0
+                                ? '#94a3b8'
+                                : v.fulfilment_pct >= 100
+                                ? '#059669'
+                                : v.fulfilment_pct >= 50
+                                ? '#f59e0b'
+                                : '#dc2626'
+                            ),
+                          },
+                          text: data.village_allocations.map((v) =>
+                            v.requested_quantity === 0 ? 'Zero Demand' : `${v.fulfilment_pct}%`
+                          ),
+                          textposition: 'outside',
+                          hovertemplate:
+                            '<b>%{customdata[0]}</b><br>Required: %{customdata[1]:,.0f} %{customdata[3]}<br>Allocated: %{customdata[2]:,.0f} %{customdata[3]}<br>Fulfilment Rate: %{y:.1f}%<extra></extra>',
                         },
-                      },
-                    ]}
-                    layout={{
-                      ...plotLayoutDefaults,
-                      height: 320,
-                      xaxis: { title: 'Affected Village' },
-                      yaxis: {
-                        title: 'Fulfilment (%)',
-                        range: [0, 105],
-                      },
-                    }}
-                    config={{ responsive: true, displayModeBar: false }}
-                    style={{ width: '100%', height: '320px' }}
-                  />
-                ) : (
+                      ]}
+                      layout={{
+                        ...plotLayoutDefaults,
+                        height: chartHeight,
+                        bargap: 0.3,
+                        margin: { t: 24, r: 20, b: 68, l: 60 },
+                        xaxis: { title: 'Affected Village', tickangle: -15, automargin: true },
+                        yaxis: {
+                          title: 'Fulfilment Rate (%)',
+                          range: [0, 112],
+                          ticksuffix: '%',
+                        },
+                      }}
+                      config={{ responsive: true, displayModeBar: false }}
+                      style={{ width: '100%', height: `${chartHeight}px` }}
+                    />
+                  );
+                })() : (
                   <div className="h-64 flex items-center justify-center text-slate-400 text-sm">
                     No village demand records available.
                   </div>
@@ -1337,7 +1697,8 @@ export default function AnalyticsMapsPage({ onNavigate, showNotification }) {
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

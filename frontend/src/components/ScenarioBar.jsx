@@ -15,6 +15,7 @@ export default function ScenarioBar({
   activeScenarioId = 'original',
   onSelectScenario,
   switchingScenario = false,
+  showCounts = true,
 }) {
   const current = scenarios.find((s) => s.key === activeScenarioId) || {
     key: 'original',
@@ -29,6 +30,7 @@ export default function ScenarioBar({
   };
 
   const isDemo = Boolean(current.is_demo);
+  const isRealWorld = Boolean(current.is_real_world);
 
   return (
     <div
@@ -41,9 +43,11 @@ export default function ScenarioBar({
           <div className={`scenario-badge ${isDemo ? 'badge-demo' : 'badge-original'}`}>
             {isDemo ? <Sparkles size={14} /> : <Database size={14} />}
             <span>
-              {isDemo
-                ? 'Demonstration Scenario Data (Synthetic)'
-                : 'Original Project Data (Default)'}
+              {isRealWorld
+                ? 'Verified Real-World Locations (Demo Stock/Demand)'
+                : isDemo
+                  ? 'Demonstration Scenario Data (Synthetic)'
+                  : 'Original Project Data (Default)'}
             </span>
           </div>
 
@@ -64,7 +68,11 @@ export default function ScenarioBar({
               ) : (
                 scenarios.map((s) => (
                   <option key={s.key} value={s.key}>
-                    {s.is_demo ? `[Demo] ${s.title}` : s.title}
+                    {s.is_real_world
+                      ? `[Real-World] ${s.title}`
+                      : s.is_demo
+                        ? `[Demo] ${s.title}`
+                        : s.title}
                   </option>
                 ))
               )}
@@ -78,29 +86,31 @@ export default function ScenarioBar({
           </div>
         </div>
 
-        <div className="scenario-bar-counts" aria-label="Scenario Entity Counts">
-          <span className="scenario-count-pill" title="Warehouses in active scenario">
-            <Warehouse size={13} />
-            <strong>{current.warehouses_count ?? 0}</strong> Warehouses
-          </span>
-          <span className="scenario-count-pill" title="Affected villages in active scenario">
-            <MapPin size={13} />
-            <strong>{current.villages_count ?? 0}</strong> Villages
-          </span>
-          <span className="scenario-count-pill" title="Inventory records in active scenario">
-            <Layers size={13} />
-            <strong>{current.inventory_count ?? 0}</strong> Inventory
-          </span>
-          <span className="scenario-count-pill" title="Demand records in active scenario">
-            <ClipboardList size={13} />
-            <strong>{current.demands_count ?? 0}</strong> Demands
-          </span>
-          <span className="scenario-count-pill" title="Configured transportation routes in active scenario">
-            <Route size={13} />
-            <strong>{current.transport_costs_count ?? 0}</strong>
-            {current.expected_routes_count > 0 ? `/${current.expected_routes_count}` : ''} Routes
-          </span>
-        </div>
+        {showCounts && (
+          <div className="scenario-bar-counts" aria-label="Scenario Entity Counts">
+            <span className="scenario-count-pill" title="Warehouses in active scenario">
+              <Warehouse size={13} />
+              <strong>{current.warehouses_count ?? 0}</strong> Warehouses
+            </span>
+            <span className="scenario-count-pill" title="Affected villages in active scenario">
+              <MapPin size={13} />
+              <strong>{current.villages_count ?? 0}</strong> Villages
+            </span>
+            <span className="scenario-count-pill" title="Inventory records in active scenario">
+              <Layers size={13} />
+              <strong>{current.inventory_count ?? 0}</strong> Inventory
+            </span>
+            <span className="scenario-count-pill" title="Demand records in active scenario">
+              <ClipboardList size={13} />
+              <strong>{current.demands_count ?? 0}</strong> Demands
+            </span>
+            <span className="scenario-count-pill" title="Configured transportation routes in active scenario">
+              <Route size={13} />
+              <strong>{current.transport_costs_count ?? 0}</strong>
+              {current.expected_routes_count > 0 ? `/${current.expected_routes_count}` : ''} Routes
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

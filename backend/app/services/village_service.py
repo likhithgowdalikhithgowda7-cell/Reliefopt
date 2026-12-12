@@ -46,6 +46,11 @@ def create_village(db: Session, data: VillageCreate, scenario_id: str = "origina
         longitude=data.longitude,
         population=data.population,
         is_active=data.is_active,
+        historical_disaster_type=data.historical_disaster_type.strip() if data.historical_disaster_type else None,
+        disaster_period=data.disaster_period.strip() if data.disaster_period else None,
+        source_reference=data.source_reference.strip() if data.source_reference else None,
+        verification_status=data.verification_status or "Verified",
+        data_classification=data.data_classification or "Demonstration",
     )
     db.add(village)
     db.commit()

@@ -9,20 +9,21 @@ export default function Hero({ onExploreDashboard }) {
           {/* Badge */}
           <div className="hero-badge">
             <Compass size={16} />
-            <span>Crisis Decision-Support Platform</span>
+            <span>DISASTER RELIEF LOGISTICS &amp; INTELLIGENCE PLATFORM</span>
           </div>
 
           {/* Main Heading */}
           <h1 className="hero-title">
-            Smarter Relief Distribution.{' '}
-            <span className="hero-title-accent">Better Emergency Response.</span>
+            Smarter Disaster Relief.{' '}
+            <span className="hero-title-accent">Stronger Communities.</span>
           </h1>
 
           {/* Description */}
           <p className="hero-description">
-            ReliefOpt helps relief coordinators plan and optimise emergency supply
-            distribution by considering affected-location demand, urgency, available
-            warehouse inventory and transportation costs.
+            Bringing disaster intelligence, community needs, and relief resources
+            together, ReliefOpt empowers coordinators to prioritise urgent
+            requirements and make smarter, data-driven decisions for efficient and
+            equitable distribution of essential supplies.
           </p>
 
           {/* Call to Actions */}

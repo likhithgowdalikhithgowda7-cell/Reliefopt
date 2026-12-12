@@ -255,3 +255,80 @@ def test_analytics_out_of_boundary_coordinates(client: TestClient, db_session: S
     v_ass_map = next(v for v in data["villages_geo"] if v["name"] == "Valid Assam Village")
     assert v_ass_map["has_valid_coordinates"] is True
 
+
+def test_analytics_scenario_isolation_and_unit_allocations(client, db_session):
+    """Ensure optimization history & unit allocations are strictly isolated per scenario_id."""
+    from app.models.optimization import OptimizationRun, OptimizationAllocation
+
+    run_orig = OptimizationRun(
+        scenario_id="original",
+        run_id="run_orig_iso",
+        status="OPTIMAL",
+        total_requested=500.0,
+        total_allocated=500.0,
+        total_unmet=0.0,
+        total_transport_cost=12000.0,
+        overall_fulfilment_pct=100.0,
+        critical_fulfilment_pct=100.0,
+        scenario_name="Original Plan",
+    )
+    run_assam = OptimizationRun(
+        scenario_id="assam_flood",
+        run_id="run_assam_iso",
+        status="OPTIMAL",
+        total_requested=300.0,
+        total_allocated=300.0,
+        total_unmet=0.0,
+        total_transport_cost=8500.0,
+        overall_fulfilment_pct=100.0,
+        critical_fulfilment_pct=100.0,
+        scenario_name="Assam Flood Plan",
+    )
+    db_session.add_all([run_orig, run_assam])
+    db_session.flush()
+
+    db_session.add_all([
+        OptimizationAllocation(
+            run_id=run_assam.id,
+            warehouse_name="Guwahati Depot",
+            village_name="Majuli",
+            supply_name="Drinking Water",
+            supply_category="Water",
+            supply_unit="Litres",
+            allocated_quantity=200.0,
+            unit_transport_cost=20.0,
+            total_transport_cost=4000.0,
+        ),
+        OptimizationAllocation(
+            run_id=run_assam.id,
+            warehouse_name="Guwahati Depot",
+            village_name="Majuli",
+            supply_name="Emergency Food",
+            supply_category="Food",
+            supply_unit="Kits",
+            allocated_quantity=100.0,
+            unit_transport_cost=45.0,
+            total_transport_cost=4500.0,
+        ),
+    ])
+    db_session.commit()
+
+    # 1. Assam overview must ONLY show Assam plans and separate Litres vs Kits
+    resp_assam = client.get("/api/analytics/overview?scenario_id=assam_flood")
+    assert resp_assam.status_code == 200
+    assam_data = resp_assam.json()
+    assam_plan_names = [p["scenario_name"] for p in assam_data["plan_cost_comparisons"]]
+    assert "Assam Flood Plan" in assam_plan_names
+    assert "Original Plan" not in assam_plan_names
+
+    assam_item = next(p for p in assam_data["plan_cost_comparisons"] if p["scenario_name"] == "Assam Flood Plan")
+    assert assam_item["unit_allocations"] == {"Litres": 200.0, "Kits": 100.0}
+
+    # 2. Passing Original plan_id while viewing assam_flood must NOT leak Original scenario data
+    resp_cross = client.get(f"/api/analytics/overview?scenario_id=assam_flood&plan_id={run_orig.id}")
+    assert resp_cross.status_code == 200
+    cross_data = resp_cross.json()
+    assert cross_data["selected_plan_id"] == run_assam.id
+    assert all(p["scenario_name"] != "Original Plan" for p in cross_data["plan_cost_comparisons"])
+
+

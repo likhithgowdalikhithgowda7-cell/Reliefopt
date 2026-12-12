@@ -726,4 +726,343 @@ describe('Optimization Engine Page (OptimizationPage.jsx)', () => {
       expect(screen.getByRole('button', { name: /Generate Allocation Plan/i })).toBeInTheDocument();
     });
   });
+
+  it('renders Disaster Risk Priority breakdown and Final Priority when active alerts elevate a village', async () => {
+    optimizationApi.getOverview.mockResolvedValue({
+      success: true,
+      data: {
+        total_available_inventory: 500,
+        total_recorded_demand: 300,
+        active_warehouses_count: 1,
+        active_villages_count: 1,
+        supply_types_count: 1,
+        critical_demands_count: 0,
+        total_pairs_count: 1,
+        configured_costs_count: 1,
+        missing_costs_count: 0,
+        is_ready_to_solve: true,
+        readiness_notes: ['1 active system-generated risk alert(s) across 1 village(s) will be factored into optimization priority.'],
+        active_alerts_count: 1,
+        alert_affected_villages_count: 1,
+      },
+    });
+    optimizationApi.solve.mockResolvedValue({
+      success: true,
+      data: {
+        id: 99,
+        run_id: 'run_alert_test',
+        status: 'OPTIMAL',
+        solver_name: 'Google OR-Tools CBC',
+        solver_time_ms: 10.5,
+        created_at: '2026-11-30T21:00:00Z',
+        total_requested: 100,
+        total_allocated: 100,
+        total_unmet: 0,
+        total_transport_cost: 500,
+        overall_fulfilment_pct: 100,
+        critical_fulfilment_pct: 100,
+        active_alerts_used_count: 1,
+        priority_adjusted_villages_count: 1,
+        village_priority_summary: [
+          {
+            village_id: 7,
+            village_name: 'Ahatguri Relief Camp',
+            village_district: 'Majuli',
+            highest_demand_urgency: 'Low',
+            active_alert_severity: 'Critical',
+            active_alert_types: ['Flood'],
+            final_priority: 'Critical',
+            priority_adjusted: true,
+            adjustment_reason: 'Elevated from Low to Critical due to Active Critical Flood risk alert',
+          },
+        ],
+        allocations: [],
+        demand_fulfilment: [
+          {
+            village_id: 7,
+            village_name: 'Ahatguri Relief Camp',
+            village_district: 'Majuli',
+            supply_id: 4,
+            supply_name: 'Potable Drinking Water',
+            supply_unit: 'Litres',
+            required_quantity: 100,
+            allocated_quantity: 100,
+            unmet_quantity: 0,
+            urgency_level: 'Low',
+            fulfilment_pct: 100,
+            active_alert_severity: 'Critical',
+            effective_priority: 'Critical',
+            priority_adjusted: true,
+            priority_reason: 'Elevated from Low to Critical due to Active Critical Flood risk alert',
+          },
+        ],
+        stock_usage: [],
+        fairness: {
+          village_fulfilments: [],
+          average_fulfilment_pct: 100,
+          min_fulfilment_pct: 100,
+          max_fulfilment_pct: 100,
+          disparity_gap_pct: 0,
+          gini_coefficient: 0,
+          hoover_index: 0,
+          underserved_villages_count: 0,
+          underserved_villages: [],
+          fairness_score_rating: 'High Equity',
+          urgency_breakdown: {},
+        },
+      },
+    });
+
+    render(<OptimizationPage showNotification={mockShowNotification} onNavigate={mockOnNavigate} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Disaster Risk Priority')).toBeInTheDocument();
+      expect(screen.getByText(/Active risk alerts \(1 villages\)/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate Allocation Plan/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Disaster Risk Priority & Alert Adjustment Breakdown/i)).toBeInTheDocument();
+      expect(screen.getByText(/1 Active Alert\(s\) Evaluated · 1 Village\(s\) Elevated/i)).toBeInTheDocument();
+      expect(screen.getByText(/Elevated from Low to Critical due to Active Critical Flood risk alert/i)).toBeInTheDocument();
+      expect(screen.getByText('Alert Elevated')).toBeInTheDocument();
+    });
+  });
+
+  it('opens upgraded What-If modal, submits simulation parameters, and renders comparison tables and separate history', async () => {
+    optimizationApi.getOverview.mockResolvedValue({ success: true, data: mockOverview });
+    optimizationApi.getRuns.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 1,
+          run_id: 'run_base_01',
+          status: 'OPTIMAL',
+          created_at: '2026-12-01T10:00:00Z',
+          total_requested: 1000,
+          total_allocated: 1000,
+          total_unmet: 0,
+          total_transport_cost: 5000,
+          overall_fulfilment_pct: 100,
+          critical_fulfilment_pct: 100,
+          is_scenario: false,
+          scenario_name: 'Baseline Plan',
+          solver_time_ms: 10,
+        },
+        {
+          id: 2,
+          run_id: 'scen_sim_01',
+          status: 'OPTIMAL',
+          created_at: '2026-12-01T10:05:00Z',
+          total_requested: 1500,
+          total_allocated: 800,
+          total_unmet: 700,
+          total_transport_cost: 6000,
+          overall_fulfilment_pct: 53.33,
+          critical_fulfilment_pct: 100,
+          is_scenario: true,
+          scenario_name: 'Severe Surge',
+          solver_time_ms: 12,
+          simulation_parameters: {
+            demand_increase_pct: 50,
+            inventory_reduction_pct: 20,
+            transport_cost_increase_pct: 10,
+            urgency_escalation: 'High to Critical',
+          },
+        },
+      ],
+    });
+    optimizationApi.solve.mockResolvedValue({
+      success: true,
+      data: {
+        id: 1,
+        run_id: 'run_base_01',
+        status: 'OPTIMAL',
+        solver_name: 'Google OR-Tools CBC MILP',
+        solver_status_message: 'Optimal solution found',
+        solver_time_ms: 10,
+        created_at: '2026-12-01T10:00:00Z',
+        total_requested: 1000,
+        total_allocated: 1000,
+        total_unmet: 0,
+        total_transport_cost: 5000,
+        overall_fulfilment_pct: 100,
+        critical_fulfilment_pct: 100,
+        is_scenario: false,
+        scenario_name: 'Baseline Plan',
+        allocations: [],
+        demand_fulfilment: [],
+        stock_usage: [],
+        fairness: {
+          village_fulfilments: [],
+          average_fulfilment_pct: 100,
+          min_fulfilment_pct: 100,
+          max_fulfilment_pct: 100,
+          disparity_gap_pct: 0,
+          gini_coefficient: 0,
+          hoover_index: 0,
+          underserved_villages_count: 0,
+          underserved_villages: [],
+          fairness_score_rating: 'High Equity',
+          urgency_breakdown: {},
+        },
+      },
+    });
+    optimizationApi.simulate.mockResolvedValue({
+      success: true,
+      data: {
+        id: 3,
+        run_id: 'scen_new_02',
+        status: 'OPTIMAL',
+        solver_name: 'Google OR-Tools CBC MILP',
+        solver_status_message: 'Optimal solution found',
+        solver_time_ms: 15,
+        created_at: '2026-12-01T10:10:00Z',
+        total_requested: 1500,
+        total_allocated: 800,
+        total_unmet: 700,
+        total_transport_cost: 6200,
+        overall_fulfilment_pct: 53.33,
+        critical_fulfilment_pct: 100,
+        is_scenario: true,
+        scenario_name: 'Monsoon Stress Test',
+        allocations: [],
+        demand_fulfilment: [],
+        stock_usage: [],
+        fairness: {
+          village_fulfilment: [],
+          average_fulfilment_pct: 53.33,
+          min_fulfilment_pct: 20,
+          max_fulfilment_pct: 100,
+          disparity_gap_pct: 80,
+          gini_coefficient: 0.35,
+          hoover_index: 0.25,
+          underserved_villages_count: 1,
+          underserved_villages: ['Morigaon'],
+          fairness_score_rating: 'Moderate Disparity',
+          urgency_breakdown: {},
+        },
+        simulation_comparison: {
+          simulation_parameters: {
+            demand_increase_pct: 50,
+            inventory_reduction_pct: 20,
+            transport_cost_increase_pct: 10,
+            urgency_escalation: 'High to Critical',
+          },
+          baseline_summary: {
+            total_requested: 1000,
+            total_available_stock: 1000,
+            total_allocated: 1000,
+            total_unmet: 0,
+            overall_fulfilment_pct: 100,
+            critical_fulfilment_pct: 100,
+            total_transport_cost: 5000,
+            average_fulfilment_pct: 100,
+            gini_coefficient: 0.0,
+            disparity_gap_pct: 0.0,
+          },
+          simulated_summary: {
+            total_requested: 1500,
+            total_available_stock: 800,
+            total_allocated: 800,
+            total_unmet: 700,
+            overall_fulfilment_pct: 53.33,
+            critical_fulfilment_pct: 100,
+            total_transport_cost: 6200,
+            average_fulfilment_pct: 53.33,
+            gini_coefficient: 0.35,
+            disparity_gap_pct: 80,
+          },
+          unit_breakdowns: [
+            {
+              supply_unit: 'Litres',
+              original_demand: 1000,
+              simulated_demand: 1500,
+              original_stock: 1000,
+              simulated_stock: 800,
+              simulated_allocated: 800,
+              simulated_unmet: 700,
+            },
+          ],
+          village_comparisons: [
+            {
+              village_id: 1,
+              village_name: 'Morigaon',
+              original_demand: 1000,
+              simulated_demand: 1500,
+              original_allocated: 1000,
+              simulated_allocated: 800,
+              unmet_demand: 700,
+              fulfilment_pct: 53.33,
+              original_urgency: 'High',
+              simulated_urgency: 'Critical',
+              has_unmet_critical: true,
+            },
+          ],
+          warehouse_comparisons: [
+            {
+              warehouse_id: 1,
+              warehouse_name: 'Guwahati Depot',
+              supply_id: 1,
+              supply_name: 'Drinking Water',
+              supply_unit: 'Litres',
+              original_stock: 1000,
+              simulated_stock: 800,
+              simulated_dispatched: 800,
+              remaining_simulated_stock: 0,
+            },
+          ],
+        },
+      },
+    });
+
+    render(<OptimizationPage showNotification={mockShowNotification} onNavigate={mockOnNavigate} />);
+
+    // Generate baseline plan first so Simulate What-If button is visible
+    await waitFor(() => expect(screen.getByRole('button', { name: /Generate Allocation Plan/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Generate Allocation Plan/i }));
+
+    // Open Simulate What-If modal
+    await waitFor(() => expect(screen.getByRole('button', { name: /Simulate What-If/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Simulate What-If/i }));
+
+    expect(screen.getByText(/WHAT-IF SIMULATION: All changes are hypothetical/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Increase Village Demand \(%\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Reduce Warehouse Inventory \(%\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Increase Transportation Cost \(%\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Urgency Escalation/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Scenario Name/i), { target: { value: 'Monsoon Stress Test' } });
+    fireEvent.change(screen.getByLabelText(/Increase Village Demand \(%\)/i), { target: { value: '50' } });
+    fireEvent.change(screen.getByLabelText(/Reduce Warehouse Inventory \(%\)/i), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText(/Increase Transportation Cost \(%\)/i), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText(/Urgency Escalation/i), { target: { value: 'High to Critical' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Execute Scenario/i }));
+
+    await waitFor(() => {
+      expect(optimizationApi.simulate).toHaveBeenCalledWith({
+        scenario_name: 'Monsoon Stress Test',
+        demand_increase_pct: 50,
+        inventory_reduction_pct: 20,
+        transport_cost_increase_pct: 10,
+        urgency_escalation: 'High to Critical',
+        inventory_overrides: [],
+      });
+      expect(screen.getByText(/What-If Simulation Comparison: Original Baseline vs Simulated/i)).toBeInTheDocument();
+      expect(screen.getByText(/Supply Unit Breakdown/i)).toBeInTheDocument();
+      expect(screen.getByText(/Village-Level What-If Comparison/i)).toBeInTheDocument();
+      expect(screen.getByText(/Warehouse-Level What-If Comparison/i)).toBeInTheDocument();
+      expect(screen.getByText('Unmet Critical')).toBeInTheDocument();
+    });
+
+    // Switch to Plan History & Scenarios tab and verify separate What-If Simulation History
+    fireEvent.click(screen.getByRole('button', { name: /Plan History & Scenarios/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/What-If Simulation History/i)).toBeInTheDocument();
+      expect(screen.getByText(/Baseline Optimization Plans/i)).toBeInTheDocument();
+      expect(screen.getByText(/Demand \+50%, Stock -20%, Cost \+10%, Escalation: High to Critical/i)).toBeInTheDocument();
+    });
+  });
 });

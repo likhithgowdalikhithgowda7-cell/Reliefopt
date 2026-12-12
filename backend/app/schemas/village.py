@@ -15,6 +15,11 @@ class VillageBase(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0, description="Longitude between -180 and 180")
     population: int = Field(..., gt=0, description="Affected population count (positive integer)")
     is_active: bool = Field(True, description="Active status")
+    historical_disaster_type: Optional[str] = Field(None, max_length=80)
+    disaster_period: Optional[str] = Field(None, max_length=100)
+    source_reference: Optional[str] = Field(None, max_length=255)
+    verification_status: Optional[str] = Field("Verified", max_length=40)
+    data_classification: Optional[str] = Field("Demonstration", max_length=60)
 
     @field_validator("name", "district", "state")
     @classmethod

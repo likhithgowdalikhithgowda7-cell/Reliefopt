@@ -283,6 +283,16 @@ export default function WarehousesPage({ showNotification, onNavigate }) {
                   </td>
                   <td>
                     <strong>{wh.name}</strong>
+                    {wh.operating_organization && (
+                      <div style={{ fontSize: '0.75rem', color: 'var(--navy-500)', marginTop: '2px' }}>
+                        {wh.operating_organization} · {wh.verification_status || 'Verified'}
+                      </div>
+                    )}
+                    {wh.source_reference && (
+                      <div style={{ fontSize: '0.72rem', color: '#2563eb' }} title={wh.source_reference}>
+                        {wh.data_classification || 'Verified Real-World Location'}
+                      </div>
+                    )}
                   </td>
                   <td>
                     <div style={{ maxWidth: '240px', fontSize: '0.85rem' }}>{wh.address}</div>

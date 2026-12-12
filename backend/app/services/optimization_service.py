@@ -1,5 +1,6 @@
 """High-level optimization service reading database state, invoking solver, and persisting results."""
 
+import copy
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -13,6 +14,8 @@ from app.models.supply import ReliefSupply
 from app.models.inventory import WarehouseInventory
 from app.models.demand import VillageDemand
 from app.models.transport_cost import TransportationCost
+from app.models.alert import EmergencyAlert
+from app.models.disaster_intelligence import DisasterEvent
 from app.models.optimization import (
     OptimizationRun,
     OptimizationAllocation,
@@ -30,6 +33,11 @@ from app.schemas.optimization import (
     FairnessMetrics,
     VillageFairnessItem,
     UrgencyTierMetric,
+    SimulationMetricsSnapshot,
+    SimulationVillageComparison,
+    SimulationWarehouseComparison,
+    SimulationUnitBreakdown,
+    SimulationComparisonData,
 )
 from app.services.solver_service import ReliefOptimizationSolver
 from app.services.analytics_service import _is_valid_coordinate
@@ -133,6 +141,22 @@ def get_optimization_overview(db: Session, scenario_id: str = "original") -> Opt
     if is_ready:
         notes.append("System is fully ready to generate an optimal relief allocation plan.")
 
+    active_alerts = (
+        db.query(EmergencyAlert)
+        .filter(
+            EmergencyAlert.scenario_id == scenario_id,
+            EmergencyAlert.status == "Active",
+            EmergencyAlert.village_id.in_(valid_vil_ids) if valid_vil_ids else False,
+        )
+        .all()
+    ) if valid_vil_ids else []
+    alert_villages_count = len({a.village_id for a in active_alerts if a.village_id is not None})
+    if active_alerts:
+        notes.append(
+            f"{len(active_alerts)} active system-generated risk alert(s) across {alert_villages_count} village(s) "
+            "will be factored into optimization priority."
+        )
+
     return OptimizationOverviewResponse(
         total_available_inventory=round(total_inv, 2),
         total_recorded_demand=round(total_dem, 2),
@@ -145,6 +169,8 @@ def get_optimization_overview(db: Session, scenario_id: str = "original") -> Opt
         missing_costs_count=missing_costs,
         is_ready_to_solve=is_ready,
         readiness_notes=notes,
+        active_alerts_count=len(active_alerts),
+        alert_affected_villages_count=alert_villages_count,
     )
 
 
@@ -213,6 +239,102 @@ def _load_solver_inputs(db: Session, scenario_id: str = "original"):
     return valid_warehouses, valid_villages, supplies, inventories, demands, costs
 
 
+def _load_active_village_alerts(db: Session, scenario_id: str, valid_vil_ids: set) -> dict:
+    """Aggregate highest active system-generated alert severity per village (excluding Acknowledged/Resolved and unverified satellite detections)."""
+    if not valid_vil_ids:
+        return {}
+    rank = {"Low": 1, "Moderate": 2, "High": 3, "Critical": 4}
+    eligible_verifications = {
+        "Official Government Warning",
+        "Confirmed Disaster Impact Report",
+        "Field-Verified Disaster Report",
+    }
+
+    active_alerts = (
+        db.query(EmergencyAlert)
+        .filter(
+            EmergencyAlert.scenario_id == scenario_id,
+            EmergencyAlert.status == "Active",
+            EmergencyAlert.village_id.in_(valid_vil_ids),
+        )
+        .all()
+    )
+    linked_event_ids = [a.disaster_event_id for a in active_alerts if a.disaster_event_id is not None]
+    linked_events_map = (
+        {
+            e.id: e
+            for e in db.query(DisasterEvent).filter(DisasterEvent.id.in_(linked_event_ids)).all()
+        }
+        if linked_event_ids
+        else {}
+    )
+
+    grouped: dict = {}
+    seen_event_ids = set()
+    for alert in active_alerts:
+        vid = alert.village_id
+        if vid is None:
+            continue
+        if alert.disaster_event_id is not None:
+            linked_evt = linked_events_map.get(alert.disaster_event_id)
+            if linked_evt and (
+                linked_evt.verification_status not in eligible_verifications
+                or linked_evt.event_status in ("Closed", "Cancelled")
+            ):
+                continue
+            seen_event_ids.add(alert.disaster_event_id)
+
+        label = (
+            f"{alert.disaster_type} [{alert.data_source}]"
+            if alert.disaster_event_id is not None
+            else alert.disaster_type
+        )
+        if vid not in grouped:
+            grouped[vid] = {
+                "highest_severity": alert.severity,
+                "alert_types": [label],
+                "alert_count": 1,
+            }
+        else:
+            grouped[vid]["alert_count"] += 1
+            if label not in grouped[vid]["alert_types"]:
+                grouped[vid]["alert_types"].append(label)
+            if rank.get(alert.severity, 0) > rank.get(grouped[vid]["highest_severity"], 0):
+                grouped[vid]["highest_severity"] = alert.severity
+
+    # Also evaluate any eligible active DisasterEvent matched to a village even if not yet linked via alert
+    eligible_events = (
+        db.query(DisasterEvent)
+        .filter(
+            DisasterEvent.scenario_id == scenario_id,
+            DisasterEvent.matched_village_id.in_(valid_vil_ids),
+            DisasterEvent.event_status.in_(["Active", "Updated"]),
+            DisasterEvent.verification_status.in_(list(eligible_verifications)),
+        )
+        .all()
+    )
+    for evt in eligible_events:
+        if evt.id in seen_event_ids:
+            continue
+        vid = evt.matched_village_id
+        sev = evt.severity if evt.severity in rank else "Moderate"
+        label = f"{evt.disaster_type} [{evt.source_name}]"
+        if vid not in grouped:
+            grouped[vid] = {
+                "highest_severity": sev,
+                "alert_types": [label],
+                "alert_count": 1,
+            }
+        else:
+            grouped[vid]["alert_count"] += 1
+            if label not in grouped[vid]["alert_types"]:
+                grouped[vid]["alert_types"].append(label)
+            if rank.get(sev, 0) > rank.get(grouped[vid]["highest_severity"], 0):
+                grouped[vid]["highest_severity"] = sev
+
+    return grouped
+
+
 def solve_and_persist(
     db: Session,
     scenario_name: Optional[str] = None,
@@ -226,6 +348,9 @@ def solve_and_persist(
     warehouses, villages, supplies, inventories, demands, costs = _load_solver_inputs(
         db, scenario_id=scenario_id
     )
+    village_alerts = _load_active_village_alerts(
+        db, scenario_id=scenario_id, valid_vil_ids={v["id"] for v in villages}
+    )
 
     solver = ReliefOptimizationSolver(
         warehouses=warehouses,
@@ -236,6 +361,7 @@ def solve_and_persist(
         costs=costs,
         scenario_name=scenario_name,
         is_scenario=is_scenario,
+        village_alerts=village_alerts,
     )
 
     valid, err_msg = solver.validate_inputs()
@@ -324,6 +450,202 @@ def solve_and_persist(
     return result
 
 
+URGENCY_SORT_ORDER = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1}
+
+
+def _highest_urgency(urgencies: List[str]) -> str:
+    if not urgencies:
+        return "Medium"
+    return max(urgencies, key=lambda u: URGENCY_SORT_ORDER.get(u, 0))
+
+
+def _snapshot_from_result(
+    res: OptimizationSolveResponse, total_available_stock: float
+) -> SimulationMetricsSnapshot:
+    return SimulationMetricsSnapshot(
+        total_requested=round(res.total_requested, 2),
+        total_available_stock=round(total_available_stock, 2),
+        total_allocated=round(res.total_allocated, 2),
+        total_unmet=round(res.total_unmet, 2),
+        overall_fulfilment_pct=round(res.overall_fulfilment_pct, 2),
+        critical_fulfilment_pct=round(res.critical_fulfilment_pct, 2),
+        total_transport_cost=round(res.total_transport_cost, 2),
+        average_fulfilment_pct=round(res.fairness.average_fulfilment_pct, 2),
+        gini_coefficient=round(res.fairness.gini_coefficient, 4),
+        disparity_gap_pct=round(res.fairness.disparity_gap_pct, 2),
+    )
+
+
+def _build_simulation_comparison(
+    warehouses: List[dict],
+    villages: List[dict],
+    supplies: List[dict],
+    orig_inventories: dict,
+    sim_inventories: dict,
+    orig_demands: List[dict],
+    sim_demands: List[dict],
+    baseline_result: OptimizationSolveResponse,
+    sim_result: OptimizationSolveResponse,
+    simulation_parameters: dict,
+) -> SimulationComparisonData:
+    """Build baseline vs simulated comparison without mutating database state."""
+    wh_map = {w["id"]: w for w in warehouses}
+    vil_map = {v["id"]: v for v in villages}
+    sup_map = {s["id"]: s for s in supplies}
+
+    orig_total_stock = sum(float(v) for v in orig_inventories.values())
+    sim_total_stock = sum(float(v) for v in sim_inventories.values())
+
+    # Village-level comparison
+    base_by_vil: dict = {}
+    for d in baseline_result.demand_fulfilment:
+        entry = base_by_vil.setdefault(
+            d.village_id,
+            {"demand": 0.0, "allocated": 0.0, "urgencies": []},
+        )
+        entry["demand"] += float(d.required_quantity)
+        entry["allocated"] += float(d.allocated_quantity)
+        entry["urgencies"].append(d.urgency_level)
+
+    sim_by_vil: dict = {}
+    for d in sim_result.demand_fulfilment:
+        entry = sim_by_vil.setdefault(
+            d.village_id,
+            {
+                "name": d.village_name,
+                "demand": 0.0,
+                "allocated": 0.0,
+                "unmet": 0.0,
+                "urgencies": [],
+                "has_unmet_critical": False,
+            },
+        )
+        entry["demand"] += float(d.required_quantity)
+        entry["allocated"] += float(d.allocated_quantity)
+        entry["unmet"] += float(d.unmet_quantity)
+        entry["urgencies"].append(d.urgency_level)
+        if d.urgency_level == "Critical" and float(d.unmet_quantity) > 1e-6:
+            entry["has_unmet_critical"] = True
+
+    village_comparisons: List[SimulationVillageComparison] = []
+    all_vil_ids = sorted(set(base_by_vil.keys()) | set(sim_by_vil.keys()))
+    for vid in all_vil_ids:
+        b = base_by_vil.get(vid, {"demand": 0.0, "allocated": 0.0, "urgencies": []})
+        s = sim_by_vil.get(
+            vid,
+            {
+                "name": vil_map.get(vid, {}).get("name", f"Village {vid}"),
+                "demand": 0.0,
+                "allocated": 0.0,
+                "unmet": 0.0,
+                "urgencies": [],
+                "has_unmet_critical": False,
+            },
+        )
+        sim_dem_val = round(s["demand"], 2)
+        sim_alloc_val = round(s["allocated"], 2)
+        ful_pct = round((sim_alloc_val / sim_dem_val * 100.0) if sim_dem_val > 0 else 100.0, 2)
+        village_comparisons.append(
+            SimulationVillageComparison(
+                village_id=vid,
+                village_name=vil_map.get(vid, {}).get("name", s["name"]),
+                village_district=vil_map.get(vid, {}).get("district"),
+                original_demand=round(b["demand"], 2),
+                simulated_demand=sim_dem_val,
+                original_allocated=round(b["allocated"], 2),
+                simulated_allocated=sim_alloc_val,
+                unmet_demand=round(s["unmet"], 2),
+                fulfilment_pct=ful_pct,
+                original_urgency=_highest_urgency(b["urgencies"]),
+                simulated_urgency=_highest_urgency(s["urgencies"]),
+                has_unmet_critical=bool(s["has_unmet_critical"]),
+            )
+        )
+
+    # Warehouse-level comparison
+    stock_usage_map = {(su.warehouse_id, su.supply_id): su for su in sim_result.stock_usage}
+    all_wh_sup_keys = sorted(
+        set(orig_inventories.keys()) | set(sim_inventories.keys()) | set(stock_usage_map.keys())
+    )
+    warehouse_comparisons: List[SimulationWarehouseComparison] = []
+    for wh_id, sup_id in all_wh_sup_keys:
+        orig_qty = float(orig_inventories.get((wh_id, sup_id), 0.0))
+        sim_qty = float(sim_inventories.get((wh_id, sup_id), 0.0))
+        su = stock_usage_map.get((wh_id, sup_id))
+        dispatched = float(su.allocated_quantity) if su else 0.0
+        remaining = float(su.remaining_stock) if su else max(0.0, sim_qty - dispatched)
+        wh_info = wh_map.get(wh_id, {})
+        sup_info = sup_map.get(sup_id, {})
+        warehouse_comparisons.append(
+            SimulationWarehouseComparison(
+                warehouse_id=wh_id,
+                warehouse_name=wh_info.get("name", su.warehouse_name if su else f"Warehouse {wh_id}"),
+                supply_id=sup_id,
+                supply_name=sup_info.get("name", su.supply_name if su else f"Supply {sup_id}"),
+                supply_unit=sup_info.get("unit", su.supply_unit if su else "Units"),
+                original_stock=round(orig_qty, 2),
+                simulated_stock=round(sim_qty, 2),
+                simulated_dispatched=round(dispatched, 2),
+                remaining_simulated_stock=round(remaining, 2),
+            )
+        )
+
+    # Per-unit breakdown so unlike units (Litres, Kits, Packs) are not combined misleadingly
+    unit_map: dict = {}
+    def _ensure_unit(u: str) -> dict:
+        return unit_map.setdefault(
+            u,
+            {
+                "original_demand": 0.0,
+                "simulated_demand": 0.0,
+                "original_stock": 0.0,
+                "simulated_stock": 0.0,
+                "simulated_allocated": 0.0,
+                "simulated_unmet": 0.0,
+            },
+        )
+
+    for d in orig_demands:
+        u = sup_map.get(d["supply_id"], {}).get("unit", "Units")
+        _ensure_unit(u)["original_demand"] += float(d["required_quantity"])
+    for d in sim_demands:
+        u = sup_map.get(d["supply_id"], {}).get("unit", "Units")
+        _ensure_unit(u)["simulated_demand"] += float(d["required_quantity"])
+    for (_, sup_id), qty in orig_inventories.items():
+        u = sup_map.get(sup_id, {}).get("unit", "Units")
+        _ensure_unit(u)["original_stock"] += float(qty)
+    for (_, sup_id), qty in sim_inventories.items():
+        u = sup_map.get(sup_id, {}).get("unit", "Units")
+        _ensure_unit(u)["simulated_stock"] += float(qty)
+    for d in sim_result.demand_fulfilment:
+        u = sup_map.get(d.supply_id, {}).get("unit", "Units")
+        entry = _ensure_unit(u)
+        entry["simulated_allocated"] += float(d.allocated_quantity)
+        entry["simulated_unmet"] += float(d.unmet_quantity)
+
+    unit_breakdowns = [
+        SimulationUnitBreakdown(
+            supply_unit=u,
+            original_demand=round(vals["original_demand"], 2),
+            simulated_demand=round(vals["simulated_demand"], 2),
+            original_stock=round(vals["original_stock"], 2),
+            simulated_stock=round(vals["simulated_stock"], 2),
+            simulated_allocated=round(vals["simulated_allocated"], 2),
+            simulated_unmet=round(vals["simulated_unmet"], 2),
+        )
+        for u, vals in sorted(unit_map.items())
+    ]
+
+    return SimulationComparisonData(
+        simulation_parameters=simulation_parameters,
+        baseline_summary=_snapshot_from_result(baseline_result, orig_total_stock),
+        simulated_summary=_snapshot_from_result(sim_result, sim_total_stock),
+        village_comparisons=village_comparisons,
+        warehouse_comparisons=warehouse_comparisons,
+        unit_breakdowns=unit_breakdowns,
+    )
+
+
 def simulate_scenario(
     db: Session, request: ScenarioSimulateRequest, scenario_id: str = "original"
 ) -> OptimizationSolveResponse:
@@ -331,15 +653,67 @@ def simulate_scenario(
     warehouses, villages, supplies, inventories, demands, costs = _load_solver_inputs(
         db, scenario_id=scenario_id
     )
+    village_alerts = _load_active_village_alerts(
+        db, scenario_id=scenario_id, valid_vil_ids={v["id"] for v in villages}
+    )
 
-    # Apply inventory overrides
+    # Keep untouched deep copies for baseline vs simulated comparison
+    orig_inventories = copy.deepcopy(inventories)
+    orig_demands = copy.deepcopy(demands)
+    orig_costs = copy.deepcopy(costs)
+
+    baseline_solver = ReliefOptimizationSolver(
+        warehouses=warehouses,
+        villages=villages,
+        supplies=supplies,
+        inventories=orig_inventories,
+        demands=orig_demands,
+        costs=orig_costs,
+        scenario_name="Baseline",
+        is_scenario=False,
+        village_alerts=village_alerts,
+    )
+    valid_base, err_base = baseline_solver.validate_inputs()
+    if not valid_base:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=err_base,
+        )
+    baseline_result = baseline_solver.solve(run_id="baseline_preview")
+
+    # Apply percentage multipliers and urgency escalation on temporary copies
+    demand_increase_pct = float(request.demand_increase_pct or 0.0)
+    inventory_reduction_pct = float(request.inventory_reduction_pct or 0.0)
+    transport_cost_increase_pct = float(request.transport_cost_increase_pct or 0.0)
+    urgency_escalation = request.urgency_escalation or "None"
+
+    demand_mult = 1.0 + (demand_increase_pct / 100.0)
+    inv_mult = max(0.0, 1.0 - (inventory_reduction_pct / 100.0))
+    cost_mult = 1.0 + (transport_cost_increase_pct / 100.0)
+
+    if inventory_reduction_pct > 0.0:
+        for key in list(inventories.keys()):
+            inventories[key] = round(float(inventories[key]) * inv_mult, 2)
+
+    for d in demands:
+        if demand_increase_pct > 0.0:
+            d["required_quantity"] = round(float(d["required_quantity"]) * demand_mult, 2)
+        if urgency_escalation == "Medium to High" and d.get("urgency_level") == "Medium":
+            d["urgency_level"] = "High"
+        elif urgency_escalation == "High to Critical" and d.get("urgency_level") == "High":
+            d["urgency_level"] = "Critical"
+
+    if transport_cost_increase_pct > 0.0:
+        for key in list(costs.keys()):
+            costs[key] = round(float(costs[key]) * cost_mult, 2)
+
+    # Apply explicit inventory overrides
     if request.inventory_overrides:
         for ovr in request.inventory_overrides:
             inventories[(ovr.warehouse_id, ovr.supply_id)] = float(ovr.available_quantity)
 
-    # Apply demand overrides
+    # Apply explicit demand overrides
     if request.demand_overrides:
-        # Create map for fast lookup
         demand_map = {(d["village_id"], d["supply_id"]): d for d in demands}
         for ovr in request.demand_overrides:
             key = (ovr.village_id, ovr.supply_id)
@@ -357,7 +731,7 @@ def simulate_scenario(
                     }
                 )
 
-    # Apply cost overrides
+    # Apply explicit cost overrides
     if request.cost_overrides:
         for ovr in request.cost_overrides:
             costs[(ovr.warehouse_id, ovr.village_id)] = float(ovr.cost_per_unit)
@@ -371,6 +745,7 @@ def simulate_scenario(
         costs=costs,
         scenario_name=request.scenario_name or "What-If Simulation",
         is_scenario=True,
+        village_alerts=village_alerts,
     )
 
     valid, err_msg = solver.validate_inputs()
@@ -384,6 +759,25 @@ def simulate_scenario(
     run_id = f"scen_{timestamp_str}_{uuid.uuid4().hex[:6]}"
 
     result = solver.solve(run_id=run_id)
+
+    simulation_parameters = {
+        "demand_increase_pct": demand_increase_pct,
+        "inventory_reduction_pct": inventory_reduction_pct,
+        "transport_cost_increase_pct": transport_cost_increase_pct,
+        "urgency_escalation": urgency_escalation,
+    }
+    result.simulation_comparison = _build_simulation_comparison(
+        warehouses=warehouses,
+        villages=villages,
+        supplies=supplies,
+        orig_inventories=orig_inventories,
+        sim_inventories=inventories,
+        orig_demands=orig_demands,
+        sim_demands=demands,
+        baseline_result=baseline_result,
+        sim_result=result,
+        simulation_parameters=simulation_parameters,
+    )
 
     # Persist scenario run as historical snapshot
     run_model = OptimizationRun(
@@ -405,6 +799,7 @@ def simulate_scenario(
         input_snapshot={
             "is_scenario": True,
             "scenario_name": result.scenario_name,
+            "simulation_parameters": simulation_parameters,
             "overrides_applied": {
                 "inventory": len(request.inventory_overrides or []),
                 "demand": len(request.demand_overrides or []),
@@ -483,6 +878,11 @@ def list_optimization_runs(
             is_scenario=r.is_scenario,
             scenario_name=r.scenario_name,
             solver_time_ms=r.solver_time_ms,
+            simulation_parameters=(
+                r.input_snapshot.get("simulation_parameters")
+                if isinstance(r.input_snapshot, dict)
+                else None
+            ),
         )
         for r in records
     ]

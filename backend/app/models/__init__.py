@@ -11,6 +11,13 @@ from app.models.optimization import (
     OptimizationAllocation,
     OptimizationUnmetDemand,
 )
+from app.models.disaster_monitoring import DisasterMonitoringRecord
+from app.models.alert import AlertThreshold, EmergencyAlert
+from app.models.disaster_intelligence import (
+    DisasterEvent,
+    DisasterSourceSyncStatus,
+    DisasterAssistanceAssessment,
+)
 
 __all__ = [
     "Warehouse",
@@ -22,5 +29,11 @@ __all__ = [
     "OptimizationRun",
     "OptimizationAllocation",
     "OptimizationUnmetDemand",
+    "DisasterMonitoringRecord",
+    "AlertThreshold",
+    "EmergencyAlert",
+    "DisasterEvent",
+    "DisasterSourceSyncStatus",
+    "DisasterAssistanceAssessment",
 ]
 

@@ -238,6 +238,59 @@ export const transportCostsApi = {
 };
 
 /**
+ * Disaster Monitoring Parameters API service
+ */
+export const disasterMonitoringApi = {
+  list: (filters = {}) => {
+    const query = new URLSearchParams();
+    if (filters.disaster_type) query.append('disaster_type', filters.disaster_type);
+    if (filters.severity) query.append('severity', filters.severity);
+    if (filters.village_id) query.append('village_id', filters.village_id);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return request(`/api/disaster-monitoring${qs}`, { method: 'GET' });
+  },
+  get: (id) => request(`/api/disaster-monitoring/${id}`, { method: 'GET' }),
+  create: (data) =>
+    request('/api/disaster-monitoring', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  update: (id, data) =>
+    request(`/api/disaster-monitoring/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  delete: (id) => request(`/api/disaster-monitoring/${id}`, { method: 'DELETE' }),
+  getLiveWeather: (villageId) =>
+    request(`/api/disaster-monitoring/live-weather?village_id=${villageId}`, { method: 'GET' }, 15000),
+};
+
+/**
+ * Emergency Alerts & Configurable Thresholds API service
+ */
+export const alertsApi = {
+  list: (filters = {}) => {
+    const query = new URLSearchParams();
+    if (filters.status) query.append('status', filters.status);
+    if (filters.severity) query.append('severity', filters.severity);
+    if (filters.disaster_type) query.append('disaster_type', filters.disaster_type);
+    if (filters.unread_only) query.append('unread_only', 'true');
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return request(`/api/alerts${qs}`, { method: 'GET' });
+  },
+  getSummary: () => request('/api/alerts/summary', { method: 'GET' }),
+  markRead: (id) => request(`/api/alerts/${id}/read`, { method: 'POST' }),
+  markAllRead: () => request('/api/alerts/read-all', { method: 'POST' }),
+  acknowledge: (id) => request(`/api/alerts/${id}/acknowledge`, { method: 'POST' }),
+  getThresholds: () => request('/api/alerts/thresholds', { method: 'GET' }),
+  updateThreshold: (id, data) =>
+    request(`/api/alerts/thresholds/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+};
+
+/**
  * Optimization API service
  */
 export const optimizationApi = {
@@ -286,6 +339,35 @@ export const analyticsApi = {
   },
 };
 
+/**
+ * India Disaster Intelligence API service
+ */
+export const disasterIntelligenceApi = {
+  getSummary: () => request('/api/disaster-intelligence/summary', { method: 'GET' }),
+  listEvents: (params = {}) => {
+    const query = new URLSearchParams();
+    if (params.state) query.append('state', params.state);
+    if (params.disaster_type) query.append('disaster_type', params.disaster_type);
+    if (params.severity) query.append('severity', params.severity);
+    if (params.source_name) query.append('source_name', params.source_name);
+    if (params.event_status) query.append('event_status', params.event_status);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return request(`/api/disaster-intelligence/events${qs}`, { method: 'GET' });
+  },
+  getEvent: (eventId) => request(`/api/disaster-intelligence/events/${eventId}`, { method: 'GET' }),
+  syncAll: () => request('/api/disaster-intelligence/sync', { method: 'POST' }),
+  submitAssessment: (eventId, payload) =>
+    request(`/api/disaster-intelligence/events/${eventId}/assessments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateStatus: (eventId, payload) =>
+    request(`/api/disaster-intelligence/events/${eventId}/status`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+};
+
 export default {
   API_BASE_URL,
   checkBackendHealth,
@@ -298,6 +380,7 @@ export default {
   transportCostsApi,
   optimizationApi,
   analyticsApi,
+  disasterIntelligenceApi,
 };
 
 
